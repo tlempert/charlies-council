@@ -20,7 +20,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 RUNGS = ("codex", "gemini", "claude")
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.1-pro-preview")
+GEMINI_MODEL = "gemini-3.1-pro-preview"   # default; the GEMINI_MODEL env var overrides it at call time
 TIMEOUT = 600
 OUTCOMES = ("holds", "revised", "rerun")
 KEYS = ("owner_eps", "owner_eps_arithmetic", "outcome", "reasons")
@@ -60,7 +60,8 @@ def parse(text):
         except ValueError:
             i = text.find("{", i + 1)
             continue
-        if isinstance(obj, dict) and all(k in obj for k in KEYS) and obj["outcome"] in OUTCOMES:
+        if (isinstance(obj, dict) and all(k in obj for k in KEYS) and obj["outcome"] in OUTCOMES
+                and isinstance(obj["owner_eps"], (int, float)) and not isinstance(obj["owner_eps"], bool)):
             found = obj
         i = text.find("{", i + 1)
     return found
@@ -79,7 +80,11 @@ def _exec(cmd, stdin, cwd=None):
 def _codex_bin():
     if os.environ.get("CX"):
         return os.environ["CX"]
-    r = subprocess.run(["bash", os.path.join(HERE, "codex_bin.sh")], capture_output=True, text=True)
+    try:
+        r = subprocess.run(["bash", os.path.join(HERE, "codex_bin.sh")], capture_output=True,
+                           text=True, timeout=TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError):
+        return ""
     return r.stdout.strip()
 
 
@@ -93,13 +98,17 @@ def _ask(rung, text, d):
             os.remove(out)
         _exec([binary, "exec", "-", "-m", "gpt-6.1-sol", "-c", "model_reasoning_effort=high",
                "--sandbox", "read-only", "--skip-git-repo-check", "--output-last-message", out], text)
-        return open(out).read() if os.path.exists(out) else ""
+        if not os.path.exists(out):
+            return ""
+        with open(out) as f:
+            return f.read()
     with tempfile.TemporaryDirectory() as empty:
         if rung == "gemini":
-            cmd = ["gemini", "--skip-trust", "-m", GEMINI_MODEL, "-p",
+            cmd = ["gemini", "--skip-trust", "-m", os.environ.get("GEMINI_MODEL", GEMINI_MODEL), "-p",
                    "Follow the instructions in the input on stdin and answer exactly as it asks."]
         else:
-            cmd = ["claude", "-p", "--model", "opus", "--strict-mcp-config"]
+            cmd = ["claude", "-p", "--model", "opus", "--strict-mcp-config",
+                   "--tools", "", "--no-session-persistence"]
         answer = _exec(cmd, text, cwd=empty)
     with open(os.path.join(d, f"crosscheck.{rung}.txt"), "w") as f:
         f.write(answer)

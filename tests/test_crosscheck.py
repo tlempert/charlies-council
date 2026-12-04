@@ -115,3 +115,47 @@ def test_timeout_counts_as_unavailable(env):
     fake(bindir / "claude", json.dumps(GOOD))
     mp.setattr(crosscheck, "TIMEOUT", 0.5)
     assert crosscheck.run(str(d))["rung"] == "claude"
+
+
+def argv_spy(path, dump, answer, codex=False):
+    """Fake that records argv and stdin, then answers."""
+    body = f'#!/bin/sh\nprintf "%s\\n" "$@" > "{dump}.argv"\ncat > "{dump}.stdin"\n'
+    if codex:
+        body = ('#!/bin/sh\nOUT=\nfor a in "$@"; do [ "$P" = "--output-last-message" ] && OUT="$a"; P="$a"; done\n'
+                f'printf "%s\\n" "$@" > "{dump}.argv"\ncat > "{dump}.stdin"\n'
+                f"printf '%s' '{answer}' > \"$OUT\"\n")
+    else:
+        body += f"printf '%s' '{answer}'\n"
+    path.write_text(body)
+    path.chmod(0o755)
+    return str(path)
+
+
+def test_each_rung_gets_its_exact_argv_and_the_prompt_on_stdin(env, tmp_path):
+    bindir, d, mp = env
+    mp.setenv("GEMINI_MODEL", "g-test")
+    bad = "nope"
+    mp.setenv("CX", argv_spy(bindir / "codex", tmp_path / "cx", bad, codex=True))
+    argv_spy(bindir / "gemini", tmp_path / "gm", bad)
+    argv_spy(bindir / "claude", tmp_path / "cl", json.dumps(GOOD))
+    assert crosscheck.run(str(d))["rung"] == "claude"
+    out = str(d / "crosscheck.codex.txt")
+    assert (tmp_path / "cx.argv").read_text().split("\n")[:-1] == [
+        "exec", "-", "-m", "gpt-6.1-sol", "-c", "model_reasoning_effort=high", "--sandbox",
+        "read-only", "--skip-git-repo-check", "--output-last-message", out]
+    gm = (tmp_path / "gm.argv").read_text().split("\n")[:-1]
+    assert gm[:4] == ["--skip-trust", "-m", "g-test", "-p"] and len(gm) == 5
+    assert (tmp_path / "cl.argv").read_text().split("\n")[:-1] == [
+        "-p", "--model", "opus", "--strict-mcp-config", "--tools", "", "--no-session-persistence"]
+    want = crosscheck.prompt(str(d))
+    for k in ("cx", "gm", "cl"):
+        assert (tmp_path / f"{k}.stdin").read_text() == want
+
+
+@pytest.mark.parametrize("eps", ["12.5", None, True, [1]])
+def test_parse_needs_a_real_number_for_owner_eps(eps):
+    assert crosscheck.parse(json.dumps(dict(GOOD, owner_eps=eps))) is None
+
+
+def test_parse_accepts_a_negative_owner_eps():
+    assert crosscheck.parse(json.dumps(dict(GOOD, owner_eps=-2.0)))["owner_eps"] == -2.0

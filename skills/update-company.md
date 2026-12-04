@@ -6,10 +6,9 @@ argument: "TICKER - the ticker as the vault names its Analysis note (e.g., DELL,
 
 # Update Company — re-check a stale report
 
-A full `/analyze-company` costs 40–60 minutes. Most stale reports only need three answers: what
-changed since the report, why the price moved, and whether the verdict and buy zone still hold.
-This answers them and **may change the verdict and zone** — so accuracy beats cheapness wherever
-they conflict. An update re-marks the council's own ledger; it never re-judges.
+What changed since the report, why the price moved, and whether the verdict and zone still hold —
+without a 40–60 minute council run. It **may change the verdict and zone**, so accuracy beats
+cheapness. It re-marks the council's own ledger; it never re-judges.
 
 ## RULES
 
@@ -65,15 +64,14 @@ cd /Users/tallempert/src-tal/investor && D=/tmp/council_update/{TICKER} && ./ven
 import sys
 from modules.tools import build_initial_dossier, normalize_ticker
 open(sys.argv[2], 'w').write(build_initial_dossier(normalize_ticker(sys.argv[1])))
-" {TICKER} $D/dossier.txt > $D/dossier_build.log 2>&1; wc -c $D/dossier.txt; grep -c "DATA WARNING" $D/dossier.txt; grep "COST OF EQUITY (beta 1)" $D/dossier.txt
+" {TICKER} $D/dossier.txt > $D/dossier_build.log 2>&1; wc -c $D/dossier.txt; grep -c "DATA WARNING" $D/dossier.txt; grep -E "COST OF EQUITY \(beta 1\)|10-year:" $D/dossier.txt
 ```
 
-Build error or a non-zero DATA WARNING count → report it, write no note, stop (an update built on
-bad data is worse than none). A dotted US class ticker (BRK.A) needs the dash form (BRK-A): rerun with it.
+Build error or a non-zero DATA WARNING count → report it, write no note, stop. A dotted US class ticker (BRK.A) needs the dash form (BRK-A): rerun with it.
 
 ## Step 3 — What changed since {DATE} (both paths)
 
-SEC filings after {DATE} for US filers, text saved under `$D/sec/`:
+SEC filings on or after {DATE} for US filers, text saved under `$D/sec/`:
 
 ```bash
 cd /Users/tallempert/src-tal/investor && D=/tmp/council_update/{TICKER} && ./venv/bin/python3 - {TICKER} $D {DATE} <<'PY'
@@ -90,7 +88,7 @@ os.makedirs(f'{d}/sec', exist_ok=True)
 n = str(int(cik))
 for i, form in enumerate(recent['form']):
     date, items = recent['filingDate'][i], recent.get('items', [''] * len(recent['form']))[i] or ''
-    if date <= since or form not in ('10-Q', '10-K', '10-Q/A', '10-K/A', '8-K', '8-K/A'):
+    if date < since or form not in ('10-Q', '10-K', '10-Q/A', '10-K/A', '8-K', '8-K/A'):
         continue
     acc, doc = recent['accessionNumber'][i].replace('-', ''), recent['primaryDocument'][i]
     url = f'https://www.sec.gov/Archives/edgar/data/{n}/{acc}/{doc}'
@@ -109,9 +107,9 @@ PY
 7.01/8.01 guidance. Pull figures with `grep -n -i -m5 "<line item>" $D/sec/<file>.txt`, never `cat`.
 `NOT AN SEC FILER` → find the company's own results releases and filings with WebSearch/WebFetch
 (tag them `[COMPANY]`). Then WebSearch `"{COMPANY} results guidance {month year}"` and
-`"{COMPANY} news"` for earnings, guidance and material news after {DATE}.
+`"{COMPANY} news"` for earnings, guidance and material news since {DATE}.
 
-Write `$D/facts.md` with the Write tool, one fact per line, all dated after {DATE}:
+Write `$D/facts.md` with the Write tool, one fact per line, each dated on or after {DATE}:
 `- [SEC|COMPANY|MEDIA <form or source> <YYYY-MM-DD>] <fact> (<url>)`. Include every figure the
 old `owner_eps_source` formula needs (Path L), and every event below that occurred. Nothing
 undated, nothing from memory.
@@ -143,13 +141,13 @@ cd /Users/tallempert/src-tal/investor && D=/tmp/council_update/{TICKER} && ./ven
 import sys, yfinance as yf
 from modules.tools import normalize_ticker
 print('PRICE', round(float(yf.Ticker(normalize_ticker(sys.argv[1])).history(period='5d')['Close'].dropna().iloc[-1]), 2))
-" {TICKER}; ./venv/bin/python3 scripts/price_move.py $(./venv/bin/python3 -c "from modules.tools import normalize_ticker;print(normalize_ticker('{TICKER}'))") {DATE} > $D/move.json 2> $D/move.err; cat $D/move.json; ./venv/bin/python3 -c "import json;l=json.load(open('$D/old_ledger.json'));print({k:l.get(k) for k in ('price','currency','shares_m','owner_eps','owner_eps_source','hurdle_low','hurdle_high','discount_rate','floor','ceiling','central_value','verdict')})"
+" {TICKER}; ./venv/bin/python3 scripts/price_move.py $(./venv/bin/python3 -c "from modules.tools import normalize_ticker;print(normalize_ticker('{TICKER}'))") {DATE} > $D/move.json 2> $D/move.err; cat $D/move.json; ./venv/bin/python3 -c "import json;l=json.load(open('$D/old_ledger.json'));print({k:l.get(k) for k in ('price','currency','shares_m','owner_eps','owner_eps_source','hurdle_low','hurdle_high','discount_rate','risk_free','floor','ceiling','central_value','verdict')})"
 ```
 
 `move.json` empty → read `$D/move.err`, report, stop. If live and ledger price differ ~100× it
 is pence vs pounds: convert the live price to the ledger's unit.
 
-**4b. The council's named risks.** Extract them; the Analysis note is 100–200 KB, so never read it whole:
+**4b. The council's named risks** (the note is 100–200 KB; never read it whole):
 
 ```bash
 cd /Users/tallempert/src-tal/investor && D=/tmp/council_update/{TICKER} && ./venv/bin/python3 - $D <<'PY'
@@ -170,8 +168,7 @@ PY
 
 Read `$D/old_risks.md` (Read tool). Zero sections → `grep -n -i "risk\|tripwire"` the note instead.
 
-**4c. Write `$D/inputs.json`** (Write tool) — before the cross-check runs, so your figure is fixed
-before you see an independent one:
+**4c. Write `$D/inputs.json`** (Write tool) before the cross-check, so your figure is fixed blind:
 
 - `owner_eps_new`: the old `owner_eps_source` formula applied to the fresh `[SEC]`/`[COMPANY]`
   figures in `facts.md` (same line items, same share basis, TTM rolled forward). No new figures
@@ -181,6 +178,8 @@ before you see an independent one:
 - `price_new`: the live price from 4a.
 - `cost_of_equity`: the dossier's `LOCAL (...) COST OF EQUITY (beta 1)` line, else its
   `USD COST OF EQUITY (beta 1)` line, as a decimal (9.1% → 0.091); null if neither exists.
+- `risk_free`: the dossier's 10-year line for the same currency as that cost of equity (`{CUR} 10-year`
+  when the LOCAL line was used, else `US 10-year`), as a decimal; null if absent.
 - `flags`: one string per trigger that occurred, naming its fact and tag — a named top risk or
   tripwire from `old_risks.md` happened; CEO/CFO change; pending deal > 25% of market cap;
   guidance cut; restatement; a fact contradicting a JUDGMENT input (e.g. guidance outside the
@@ -188,8 +187,7 @@ before you see an independent one:
 - `unexplained_share`: of `move.json`'s `residual`, the share (0–1) no dated fact or
   `earnings_moves` entry accounts for. Residual near zero → 0.
 
-**4d. Cross-check (blind).** It reads only `old_ledger.json`, `facts.md`, `move.json` and can take
-~30 min across three rungs:
+**4d. Cross-check (blind).** Up to ~30 min across three rungs:
 
 ```bash
 cd /Users/tallempert/src-tal/investor && D=/tmp/council_update/{TICKER} && ./venv/bin/python3 scripts/crosscheck.py $D > $D/crosscheck.log 2>&1; cat $D/crosscheck.json
@@ -206,9 +204,11 @@ second one**. `{"rung": null}` is a valid answer (every checker down).
 cd /Users/tallempert/src-tal/investor && D=/tmp/council_update/{TICKER} && ./venv/bin/python3 scripts/update_ledger.py decide $D && ./venv/bin/python3 -c "import json;d=json.load(open('$D/decision.json'));d.pop('ledger');print(d)"
 ```
 
+`pregate_fails` stays unset: decide's zone-order check and the cross-check's owner EPS recomputation stand in for it.
+
 ## Step 5 — Write the Update note
 
-Build the machine block in code, so it always parses:
+The machine block is built in code so it always parses:
 
 ```bash
 cd /Users/tallempert/src-tal/investor && D=/tmp/council_update/{TICKER} && ./venv/bin/python3 - {TICKER} $D <<'PY'

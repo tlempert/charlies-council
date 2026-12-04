@@ -214,13 +214,21 @@ def parse_verdict(path: str) -> dict:
     # Currency-aware. Patterns 1-2 require a currency symbol so we never grab a
     # buy-zone or prose number; pattern 3 is a labelled fallback. Handles the hero
     # "· Price £15.95 ·", "Current Price:** $195.16", "price is £15.95", "price of £4.18".
+    # A qualified price is a forecast or a threshold, not the market: GOOG
+    # 2026-11-29 published its "year-5 price $426.93" and a "TRIGGER PRICE: $240"
+    # would publish the trigger. Memos with no labelled price (GOOG, RMS.PA) state
+    # it in the synthesis title instead: "# MUNGER SYNTHESIS — Alphabet (GOOG) — $272.44".
+    forward = re.compile(r'(?:year[-\s]?\d+|target|trigger|exit|implied|fair|terminal|entry)'
+                         r'[\s\*]*$', re.I)
     price = None
     for pat in [rf'(?:Current\s+)?Price[:\s\*·]*({CUR})\s?(\d[\d,.]*)',
                 rf'price\s+(?:is|of|at)\s*\*{{0,2}}({CUR})\s?(\d[\d,.]*)',
-                rf'CURRENT PRICE:\s*({CUR}?)\s?(\d[\d,.]*)']:
-        m = re.search(pat, head, re.I)
+                rf'CURRENT PRICE:\s*({CUR}?)\s?(\d[\d,.]*)',
+                rf'^#\s[^\n]*synthesis[^\n]*?({CUR})\s?(\d[\d,.]*)']:
+        m = next((m for m in re.finditer(pat, head, re.I | re.M)
+                  if not forward.search(head[max(0, m.start() - 20):m.start()])), None)
         if m:
-            price = _fmt_money(m.group(1), m.group(2).rstrip('.'))
+            price = _fmt_money(m.group(1), m.group(2).rstrip('.,'))
             break
 
     conviction = None

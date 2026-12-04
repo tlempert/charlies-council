@@ -309,3 +309,55 @@ class TestAnUncountableReportIsNotCounted:
             "### 🕵️ B REPORT\nVERDICT: HOLD\n"
             "### 🕵️ C REPORT\n**Verdict: KEYSTONE SPECIES**\n")
         assert two_of_three is None, "a partial count is not a count"
+
+
+class TestPriceAtAnalysisIsTheMarketPrice:
+    """The Price @ Analysis column must hold the price the memo was written at.
+
+    The first "Price <currency><amount>" in the verdict used to win, so a memo
+    with no labelled current-price line published a forward-looking number:
+    GOOG 2026-11-29 showed $426.93 (the year-5 price in its required-growth
+    table) instead of $272.44, and RMS.PA 2026-10-06 showed €1,906.24 instead
+    of €1,286. Those memos state the market price in their title heading.
+    """
+
+    def _price(self, tmp_path, body):
+        return parse_verdict(_write(tmp_path, "## ⚖️ MUNGER'S VERDICT\n" + body))["price"]
+
+    def test_a_year_5_price_is_not_the_market_price(self, tmp_path):
+        body = (
+            "# MUNGER SYNTHESIS — Alphabet Inc. (GOOG) — $272.44 (Yahoo, 2026-11-27)"
+            " — memo dated 2026-11-29\n"
+            "**Decision: WAIT.**\n"
+            "**Required growth table (h = 9.40%, P = $272.44, year-5 price $426.93):**\n")
+        assert self._price(tmp_path, body) == "$272.44"
+
+    def test_reads_the_price_from_a_comma_separated_title(self, tmp_path):
+        body = (
+            "# Munger Synthesis: Hermès International SCA (RMS.PA), Euronext Paris,"
+            " €1,286.00, 2026-10-06\n"
+            "**Decision: WAIT.**\n"
+            "**Required growth to earn 8.19% from €1,286** over five years"
+            " (year-5 price €1,906.24; owner EPS €35.71).\n")
+        assert self._price(tmp_path, body) == "€1,286.00"
+
+    def test_a_trigger_price_is_never_the_market_price(self, tmp_path):
+        body = "**Decision: WAIT**\nTRIGGER PRICE: $240\n"
+        assert self._price(tmp_path, body) == "—"
+
+    @pytest.mark.parametrize("line, expected", [
+        ("Price $424.54", "$424.54"),
+        ("# DELL — Munger Synthesis (analysis date 2026-11-29, price $316.96)", "$316.96"),
+        ("**Current Price:** $195.16", "$195.16"),
+        ("Hero · Price £15.95 · Cap", "£15.95"),
+        ("The price is £15.95 today.", "£15.95"),
+        ("At a price of £4.18 the yield is 6%.", "£4.18"),
+        ("CURRENT PRICE: 123", "$123"),
+        ("Current price: $213.38", "$213.38"),
+    ])
+    def test_labelled_current_prices_still_parse(self, tmp_path, line, expected):
+        assert self._price(tmp_path, "**Decision: HOLD**\n" + line + "\n") == expected
+
+    def test_a_labelled_price_beats_a_trigger_price_above_it(self, tmp_path):
+        body = "**Decision: WAIT**\nTRIGGER PRICE: $240\nCurrent price: $213.38\n"
+        assert self._price(tmp_path, body) == "$213.38"

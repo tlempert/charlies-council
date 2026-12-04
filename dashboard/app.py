@@ -166,6 +166,9 @@ ol.track li.inferred i, ol.track li.inferred .lbl, ol.track li.inferred .t { opa
 .muted { opacity: .6; font-size: .85rem; }
 details { margin: .25rem 0 1rem; }
 summary { cursor: pointer; font-size: .85rem; opacity: .7; padding: .3rem 0; }
+details:has(> summary > h2) { margin: 1.25rem 0 .5rem; }
+summary:has(> h2) { opacity: 1; font-size: 1rem; padding: .4rem 0; }
+summary > h2 { display: inline; margin: 0; }
 form.inline { display: inline; margin: 0; }
 form.inline button { padding: .2rem .5rem; font-size: .75rem; font-weight: 500;
                      white-space: nowrap; border-color: rgba(128,128,128,.3); }
@@ -216,11 +219,35 @@ NAV = ('<nav><a href="/">Jobs</a><a href="/metrics">Metrics</a>'
        '</form></nav>')
 
 
+# Every section folds; the browser remembers how each was left, across pages and reloads.
+FOLD_JS = """
+<script>
+var FOLD_KEY = 'fold:';
+document.querySelectorAll('details[id]').forEach(function (d) {
+  try {
+    var saved = localStorage.getItem(FOLD_KEY + d.id);
+    if (saved !== null) d.open = saved === '1';
+  } catch (e) {}
+  d.addEventListener('toggle', function () {
+    try { localStorage.setItem(FOLD_KEY + d.id, d.open ? '1' : '0'); } catch (e) {}
+  });
+});
+</script>
+"""
+
+
 def page(title, body, nav=True):
     return (f"<!doctype html><html lang=en><head><meta charset=utf-8>"
             f"<meta name=viewport content='width=device-width,initial-scale=1'>"
             f"<title>{html.escape(title)}</title><style>{CSS}</style></head><body>"
-            f"{NAV if nav else ''}{body}</body></html>")
+            f"{NAV if nav else ''}{body}{FOLD_JS}</body></html>")
+
+
+def section(section_id, title, body, opened=True, note=""):
+    """A heading that folds what is under it. `note` says what is folded when it is shut."""
+    aside = f" <span class=muted>{e(note)}</span>" if note else ""
+    return (f"<details id={section_id}{' open' if opened else ''}>"
+            f"<summary><h2>{e(title)}</h2>{aside}</summary>{body}</details>")
 
 
 def e(value):
@@ -283,12 +310,14 @@ def index_page(store, corpus_path, message="", params=None):
              + rows + "</table></div>") if rows else "<p class=muted>Nothing has run yet.</p>"
     return page("Silicon Council",
                 "<h1>Silicon Council</h1>" + note +
-                '<form class=row method="post" action="/jobs">'
-                '<input type=text name=ticker placeholder="TICKER" autocapitalize=characters '
-                'autocorrect=off spellcheck=false><button>Analyze</button></form>'
-                "<h2>Runs</h2>" + table +
-                "<h2>Candidates</h2>" + DISCOVER_FORM + candidates_section(store) +
-                "<h2>Analyzed</h2>" + analyzed_section(corpus_path, params) + KEEP_SCROLL_JS)
+                section("analyze", "Analyze",
+                        '<form class=row method="post" action="/jobs">'
+                        '<input type=text name=ticker placeholder="TICKER" autocapitalize=characters '
+                        'autocorrect=off spellcheck=false><button>Analyze</button></form>') +
+                section("runs", "Runs", table) +
+                section("candidates", "Candidates", candidates_section(store)) +
+                section("discover", "Find candidates", DISCOVER_FORM) +
+                analyzed_section(corpus_path, params) + KEEP_SCROLL_JS)
 
 
 def _run_row(store, job):
@@ -358,9 +387,9 @@ def analyzed_section(corpus_path, params=None):
                    for r in corpus.sort_rows(corpus.filter_rows(everything, decision), key, direction))
     table = (f"<div class=scroll><table><tr>{_analyzed_header(key, direction, decision)}</tr>{rows}</table></div>") if rows \
         else "<p class=muted>No analyses to show.</p>"
-    opened = " open" if any(params.get(p) for p in ("sort", "dir", "decision")) else ""
-    return (f"<details id=analyzed{opened}><summary>{e(corpus.status(corpus_path))}</summary>"
-            f"{_chips(everything, key, direction, decision)}{table}</details>")
+    opened = any(params.get(p) for p in ("sort", "dir", "decision"))
+    return section("analyzed", "Analyzed", _chips(everything, key, direction, decision) + table,
+                   opened, note=corpus.status(corpus_path))
 
 
 def _analyzed_row(r):
@@ -531,7 +560,7 @@ def job_page(store, job):
         ask = "<p class=muted>Questions can be asked once the run releases its session.</p>" + ask
 
     return page(f"{label} — council",
-                head + body + "<h2>Questions</h2>" + thread + ask +
+                head + body + section("questions", "Questions", thread + ask) +
                 (POLL_JS.replace("@STATE@", job["state"]) if active else ""))
 
 
@@ -542,8 +571,8 @@ def _pipeline_body(snapshot):
                     f'<span class=lbl>{e(s["label"])}</span>'
                     f'<span class=t>{e(_step_time(s, gate))}</span></li>'
                     for s in snapshot["steps"])
-    return ("<h2>Pipeline</h2><ol class=track>" + track + "</ol>"
-            + _experts_grid(snapshot) + _timings(snapshot["steps"], gate))
+    return section("pipeline", "Pipeline", "<ol class=track>" + track + "</ol>"
+                   + _experts_grid(snapshot) + _timings(snapshot["steps"], gate))
 
 
 def _step_class(step):
@@ -586,7 +615,7 @@ def _timings(steps, gate_passes):
         f'<tr><td>{e(s["label"])}</td><td class="{_step_class(s)}"{_step_title(s)}>{e(s["status"])}</td>'
         f"<td class=nw>{_clock(s['started'])}</td><td class=nw>{e(_step_time(s, gate_passes))}</td></tr>"
         for s in steps)
-    return ("<details><summary>Timings</summary>"
+    return ("<details id=timings><summary>Timings</summary>"
             "<div class=scroll><table><tr><th>Step<th>Status<th class=nw>Started<th>Elapsed</tr>"
             + rows + "</table></div></details>")
 
@@ -598,12 +627,12 @@ def _clock(timestamp):
 def _discovery_body(store, job):
     """What the scan said, and which names it parked while saying it."""
     result = _discovery_result(job["id"])
-    body = f"<h2>Result</h2><div class=report>{e(result)}</div>" if result else ""
+    body = section("result", "Result", f"<div class=report>{e(result)}</div>") if result else ""
     added = store.candidates_added_since(job["started_at"], "find-candidates") \
         if job["started_at"] else []
     if added:
-        body += "<h2>Added to candidates</h2><p class=chips>" + "".join(
-            f'<a href="/">{e(c["ticker"])}</a>' for c in added) + "</p>"
+        body += section("added", "Added to candidates", "<p class=chips>" + "".join(
+            f'<a href="/">{e(c["ticker"])}</a>' for c in added) + "</p>")
     return body
 
 
@@ -633,7 +662,7 @@ def metrics_page(store):
              "<th>Resumes<th>Stopped</tr>"
              + rows + "</table></div>") if rows else "<p class=muted>No runs measured yet.</p>"
     return page("Council — metrics",
-                "<h1>Metrics</h1>" + table +
+                "<h1>Metrics</h1>" + section("metrics", "Runs", table) +
                 '<p class=muted><a href="/metrics.jsonl">metrics.jsonl</a> — one row per run.</p>')
 
 

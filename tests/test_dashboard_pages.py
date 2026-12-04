@@ -841,3 +841,58 @@ class TestFindingCandidatesFromThePage:
         job_id = store.enqueue_discovery("")
         client.post(f"/jobs/{job_id}/questions", {"question": "why those three?"})
         assert "why those three?" in client.get(f"/jobs/{job_id}")[1]
+
+
+def folded(body, section_id, title):
+    """The heading a section folds under, read the way a browser would see it."""
+    start = body.find(f"<details id={section_id}")
+    if start < 0:
+        return None
+    opening = body[start:body.index(">", start) + 1]
+    summary = body[body.index("<summary>", start):body.index("</summary>", start)]
+    assert f"<h2>{title}</h2>" in summary, summary
+    return " open" in opening
+
+
+class TestEverySectionFolds:
+    """On a phone every section is a tap to fold, and stays the way it was left."""
+
+    def test_the_home_page_folds_each_section_and_keeps_the_corpus_closed(self, client, store):
+        store.add_candidate("FLO", "manual", "a note")
+        store.enqueue("ADBE")
+        body = client.get("/")[1]
+        assert folded(body, "analyze", "Analyze") is True
+        assert folded(body, "runs", "Runs") is True
+        assert folded(body, "candidates", "Candidates") is True
+        assert folded(body, "discover", "Find candidates") is True
+        assert folded(body, "analyzed", "Analyzed") is False
+        assert "5 tickers, updated 2026-09-05" in body
+
+    def test_an_analysis_page_folds_its_pipeline_and_its_questions(self, client, store, council_root):
+        job_id = store.enqueue("ADBE")
+        store.mark_running(job_id, "sess-1")
+        body = client.get(f"/jobs/{job_id}")[1]
+        assert folded(body, "pipeline", "Pipeline") is True
+        assert folded(body, "questions", "Questions") is True
+        assert "<details id=timings>" in body
+
+    def test_a_scan_page_folds_what_it_said_and_what_it_parked(self, client, store):
+        job_id = store.enqueue_discovery("UK consumer")
+        store.mark_running(job_id, "sess-1")
+        folder = store_mod.home() / "jobs" / job_id
+        folder.mkdir(parents=True)
+        (folder / "result.json").write_text(json.dumps({"result": "One name."}), encoding="utf-8")
+        store.add_candidate("GRG.L", "find-candidates", "bakery")
+        body = client.get(f"/jobs/{job_id}")[1]
+        assert folded(body, "result", "Result") is True
+        assert folded(body, "added", "Added to candidates") is True
+
+    def test_the_metrics_page_folds_its_table(self, client):
+        assert folded(client.get("/metrics")[1], "metrics", "Runs") is True
+
+    def test_every_page_remembers_what_was_folded_and_survives_a_browser_that_refuses(self, client, store):
+        job_id = store.enqueue("ADBE")
+        for path in ("/", "/metrics", f"/jobs/{job_id}"):
+            body = client.get(path)[1]
+            script = body[body.index("FOLD_KEY"):]
+            assert "localStorage" in script and "try {" in script and "'toggle'" in script

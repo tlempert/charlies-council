@@ -528,6 +528,7 @@ BEST_NOTE = ("Best: fresh verdicts first, then buyable now (in zone or ≤10% ab
 #: An old verdict at a good price is worth a re-run; at most this many are offered.
 _REFRESH_DECISIONS = ("STRONG BUY", "BUY", "WAIT")
 _REFRESH_LIMIT = 5
+_TRIAGED_NO_DAYS = 60   # a "not worth a run" answer goes stale like a verdict does (the index's 60-day flag)
 
 
 def _buyable_in_zone(r, far):
@@ -561,12 +562,22 @@ def _prices_note(fetched_at):
 def _refresh_section(rows, far):
     """Old verdicts that would be bought today: the ones a fresh run could change most."""
     due = [r for r in rows if r["stale"] and r["decision"] in _REFRESH_DECISIONS
-           and _price_band(far[r["ticker"]]) == 0 and not r["updated"].endswith(" triaged_no")]
+           and _price_band(far[r["ticker"]]) == 0 and not _recently_triaged_no(r["updated"])]
     if not due:
         return ""
     items = "".join(_refresh_item(r, far[r["ticker"]])
                     for r in sorted(due, key=lambda r: _best_key(r, far[r["ticker"]]))[:_REFRESH_LIMIT])
     return section("refresh", "Worth a fresh look", items, note="old verdicts at a good price")
+
+
+def _recently_triaged_no(updated):
+    day, _, outcome = updated.partition(" ")
+    if outcome != "triaged_no":
+        return False
+    try:
+        return (datetime.date.today() - datetime.date.fromisoformat(day)).days <= _TRIAGED_NO_DAYS
+    except ValueError:
+        return True
 
 
 def _refresh_item(r, far):

@@ -4,6 +4,7 @@ Everything here is plain HTML and one five-second poll. These tests exist
 because the templates are the one part of the dashboard with no other reader —
 a broken f-string in a page shows up nowhere else.
 """
+import datetime
 import json
 import os
 import re
@@ -1575,6 +1576,14 @@ class TestTheUpdateFlow:
         box = self.box(updated.get("/")[1])
         assert "investor-reports/OLD.html" in box
         assert "investor-reports/NOPE.html" not in box
+
+    @pytest.mark.parametrize("days,shown", [(60, False), (61, True)])
+    def test_triaged_no_hides_a_ticker_only_while_it_is_fresh(self, client, tmp_path, days, shown):
+        day = (datetime.date.today() - datetime.timedelta(days=days)).isoformat()
+        index = tmp_path / "CORPUS_INDEX.md"
+        index.write_text(UPDATED_CORPUS.replace("2026-12-01 triaged_no", f"{day} triaged_no"), encoding="utf-8")
+        client.config["corpus_index"] = str(index)
+        assert ("investor-reports/NOPE.html" in self.box(client.get("/")[1])) is shown
 
     def test_watchlist_row_shows_updated_date(self, updated):
         body = updated.get("/")[1]

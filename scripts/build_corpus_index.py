@@ -9,6 +9,7 @@ Re-run after every analyze-company invocation to keep the index current.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 from collections import Counter, defaultdict
@@ -16,6 +17,11 @@ from datetime import datetime
 
 REPORTS_DIR = "/Users/tallempert/Library/Mobile Documents/iCloud~md~obsidian/Documents/Tal/reports/"
 FILE_PATTERN = re.compile(r'^(?P<ticker>[A-Z0-9.\-]+)_Analysis_(?P<date>\d{4}-\d{2}-\d{2})\.md$')
+UPDATE_PATTERN = re.compile(r'^(?P<ticker>[A-Z0-9.\-]+)_Update_(?P<date>\d{4}-\d{2}-\d{2})\.md$')
+UPDATE_OUTCOMES = {'holds', 'revised', 'rerun', 'triaged_no', 'unverified'}
+# Only these two carry a verdict of their own; the rest leave the report's standing.
+_VERDICT_OUTCOMES = {'holds', 'revised'}
+_UPDATE_BLOCK = re.compile(r'^```json update_verdict[ \t]*\n(.*?)\n```', re.S | re.M)
 
 HOLD_SET = {
     'MSFT', 'BRK-B', 'AEM', 'BABA', 'PLTR', 'META', 'TCEHY', 'TCNNF',
@@ -245,6 +251,33 @@ def parse_verdict(path: str) -> dict:
     }
 
 
+def parse_update(text: str) -> dict | None:
+    """The machine block of an update note, or None if it is absent, unreadable
+    or names an outcome the index does not know."""
+    m = _UPDATE_BLOCK.search(text)
+    if not m:
+        return None
+    try:
+        block = json.loads(m.group(1))
+    except ValueError:
+        return None
+    if not isinstance(block, dict) or block.get('outcome') not in UPDATE_OUTCOMES:
+        return None
+    return block
+
+
+def _latest_update(updates: list[tuple[str, str]], analysis_date: str) -> dict | None:
+    """The newest readable update dated on or after the latest analysis."""
+    for date, fname in sorted(updates, reverse=True):
+        if date < analysis_date:
+            break
+        with open(os.path.join(REPORTS_DIR, fname), encoding='utf-8') as f:
+            block = parse_update(f.read())
+        if block:
+            return {**block, 'update_date': block.get('update_date') or date}
+    return None
+
+
 def verdict_change(current: str, prior: str | None) -> str:
     """Direction of the latest verdict vs the previous run for the same ticker.
 
@@ -265,10 +298,14 @@ def verdict_change(current: str, prior: str | None) -> str:
 
 def main() -> None:
     files_by_ticker: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    updates_by_ticker: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for fname in os.listdir(REPORTS_DIR):
         m = FILE_PATTERN.match(fname)
         if m:
             files_by_ticker[m.group('ticker')].append((m.group('date'), fname))
+        m = UPDATE_PATTERN.match(fname)
+        if m:
+            updates_by_ticker[m.group('ticker')].append((m.group('date'), fname))
 
     today = datetime.now()
     rows = []
@@ -280,10 +317,21 @@ def main() -> None:
         if len(dates) > 1:
             prior_decision = parse_verdict(os.path.join(REPORTS_DIR, dates[-2][1]))['decision']
         change = verdict_change(v['decision'], prior_decision)
-        age = (today - datetime.strptime(latest_date, '%Y-%m-%d')).days
+        decision, buy_zone, price = v['decision'], v['buy_zone'], v['price']
+        measured_from, updated = latest_date, ''
+        update = _latest_update(updates_by_ticker.get(ticker, []), latest_date)
+        if update:
+            updated = f"{update['update_date']} {update['outcome']}"
+            if update['outcome'] in _VERDICT_OUTCOMES:
+                decision = (update.get('decision') or decision).upper().strip()
+                buy_zone = update.get('buy_zone') or buy_zone
+                price = update.get('price') or price
+                change = verdict_change(decision, v['decision'])
+                measured_from = update['update_date']
+        age = (today - datetime.strptime(measured_from, '%Y-%m-%d')).days
         stale = '⚠️' if age > 60 else ''
-        rows.append((ticker, latest_date, len(dates), v['decision'], v['buy_zone'],
-                     v['price'], v['conviction'], v['council'], stale, latest_file, change))
+        rows.append((ticker, latest_date, len(dates), decision, buy_zone,
+                     price, v['conviction'], v['council'], stale, latest_file, change, updated))
 
     rows.sort(key=lambda r: (DECISION_ORDER.get(r[3], 99), r[1]))
 
@@ -296,21 +344,21 @@ def main() -> None:
         "Sorted by verdict then date. ⚠️ = verdict >60 days old (likely stale). ✅ = currently held in portfolio.",
         "**Δ vs Prior** = how the latest verdict moved vs the previous run (↑ upgrade / ↓ downgrade / ＝ unchanged / NEW first run).",
         "",
-        "| Ticker | Held | Decision | Δ vs Prior | Buy Zone | Price @ Analysis | Conv. | Council Vote | Date | Runs | Stale |",
-        "|--------|------|----------|-----------|---------|------------------|-------|-------------|------|------|-------|",
+        "| Ticker | Held | Decision | Δ vs Prior | Buy Zone | Price @ Analysis | Conv. | Council Vote | Date | Updated | Runs | Stale |",
+        "|--------|------|----------|-----------|---------|------------------|-------|-------------|------|---------|------|-------|",
     ]
     for r in rows:
-        ticker, date, runs, decision, bz, price, conv, council, stale, fname, change = r
+        ticker, date, runs, decision, bz, price, conv, council, stale, fname, change, updated = r
         held = '✅' if ticker in HOLD_SET else ''
         link = f"[{ticker}]({fname.replace(' ', '%20')})"
         lines.append(
-            f"| {link} | {held} | **{decision}** | {change} | {bz} | {price} | {conv} | {council} | {date} | {runs} | {stale} |"
+            f"| {link} | {held} | **{decision}** | {change} | {bz} | {price} | {conv} | {council} | {date} | {updated} | {runs} | {stale} |"
         )
 
     lines.extend([
         "",
         "## How this index is built",
-        "- Generated by `scripts/build_corpus_index.py` from `*_Analysis_*.md` files in this folder",
+        "- Generated by `scripts/build_corpus_index.py` from `*_Analysis_*.md` files in this folder, and any newer `*_Update_*.md` note (**Updated** column) that re-checks the latest one",
         "- `analyze-company` skill re-runs it after each deploy",
         "- `portfolio-advisor` skill reads this index first; falls back to globbing if missing",
         "- Buy Zone / Price parsing is currency-aware (£/$/€); **Δ vs Prior** compares the latest verdict to the previous dated run for the same ticker",

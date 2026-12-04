@@ -711,11 +711,11 @@ class TestAPassIsNotABuyingChance:
         index = tmp_path / "CORPUS_INDEX.md"
         index.write_text(
             "**Last updated:** 2026-12-04\n\n"
-            "| Ticker | Held | Decision | Δ vs Prior | Buy Zone | Price @ Analysis | Conv. | Council Vote | Date | Runs | Stale |\n"
-            "|---|---|---|---|---|---|---|---|---|---|---|\n"
-            "| [CRWV](CRWV_Analysis_2026-04-28.md) |  | **PASS** | NEW | $15–$25 | $15 | High | 12 PASS | 2026-04-28 | 1 |  |\n"
-            "| [ADBE](ADBE_Analysis_2026-09-13.md) |  | **BUY** | NEW | $181–$268 | $250 | Moderate | 8 BUY, 4 WAIT | 2026-09-13 | 1 |  |\n"
-            "| [NU](NU_Analysis_2026-11-08.md) |  | **WAIT** | NEW | $5.82–$11.66 | $12.03 | Low | 6 WAIT, 6 PASS | 2026-11-08 | 1 |  |\n",
+            "| Ticker | Held | Decision | Δ vs Prior | Buy Zone | Price @ Analysis | Conv. | Council Vote | Date | Updated | Runs | Stale |\n"
+            "|---|---|---|---|---|---|---|---|---|---|---|---|\n"
+            "| [CRWV](CRWV_Analysis_2026-04-28.md) |  | **PASS** | NEW | $15–$25 | $15 | High | 12 PASS | 2026-04-28 |  | 1 |  |\n"
+            "| [ADBE](ADBE_Analysis_2026-09-13.md) |  | **BUY** | NEW | $181–$268 | $250 | Moderate | 8 BUY, 4 WAIT | 2026-09-13 |  | 1 |  |\n"
+            "| [NU](NU_Analysis_2026-11-08.md) |  | **WAIT** | NEW | $5.82–$11.66 | $12.03 | Low | 6 WAIT, 6 PASS | 2026-11-08 |  | 1 |  |\n",
             encoding="utf-8")
         client.config["corpus_index"] = str(index)
         return client
@@ -1268,17 +1268,17 @@ class TestTheIdeasPage:
 
 BEST_CORPUS = (
     "**Last updated:** 2026-12-04\n\n"
-    "| Ticker | Held | Decision | Δ vs Prior | Buy Zone | Price @ Analysis | Conv. | Council Vote | Date | Runs | Stale |\n"
-    "|---|---|---|---|---|---|---|---|---|---|---|\n"
-    "| [HD](HD.md) |  | **WAIT** | NEW | $100–$120 | $110 | High | 12 WAIT | 2026-11-01 | 1 |  |\n"
-    "| [KO](KO.md) |  | **BUY** | NEW | $100–$120 | $110 | High | 12 BUY | 2026-11-02 | 1 |  |\n"
-    "| [AAPL](AAPL.md) |  | **WAIT** | NEW | $100–$120 | $95 | High | 12 WAIT | 2026-11-03 | 1 |  |\n"
-    "| [PEP](PEP.md) |  | **BUY** | NEW | $100–$120 | $125 | Moderate | 12 BUY | 2026-11-04 | 1 |  |\n"
-    "| [V](V.md) |  | **BUY** | NEW | $100–$120 | $138 | High | 12 BUY | 2026-11-05 | 1 |  |\n"
-    "| [MA](MA.md) |  | **STRONG BUY** | NEW | $100–$120 | $180 | High | 12 BUY | 2026-11-06 | 1 |  |\n"
-    "| [FLO](FLO.md) |  | **BUY** | NEW | — | $10 | High | 12 BUY | 2026-11-07 | 1 |  |\n"
-    "| [CRWV](CRWV.md) |  | **PASS** | NEW | $100–$120 | $110 | High | 12 PASS | 2026-11-08 | 1 |  |\n"
-    "| [NU](NU.md) |  | **PASS/SELL** | NEW | $100–$120 | $110 | High | 12 PASS | 2026-11-09 | 1 |  |\n")
+    "| Ticker | Held | Decision | Δ vs Prior | Buy Zone | Price @ Analysis | Conv. | Council Vote | Date | Updated | Runs | Stale |\n"
+    "|---|---|---|---|---|---|---|---|---|---|---|---|\n"
+    "| [HD](HD.md) |  | **WAIT** | NEW | $100–$120 | $110 | High | 12 WAIT | 2026-11-01 |  | 1 |  |\n"
+    "| [KO](KO.md) |  | **BUY** | NEW | $100–$120 | $110 | High | 12 BUY | 2026-11-02 |  | 1 |  |\n"
+    "| [AAPL](AAPL.md) |  | **WAIT** | NEW | $100–$120 | $95 | High | 12 WAIT | 2026-11-03 |  | 1 |  |\n"
+    "| [PEP](PEP.md) |  | **BUY** | NEW | $100–$120 | $125 | Moderate | 12 BUY | 2026-11-04 |  | 1 |  |\n"
+    "| [V](V.md) |  | **BUY** | NEW | $100–$120 | $138 | High | 12 BUY | 2026-11-05 |  | 1 |  |\n"
+    "| [MA](MA.md) |  | **STRONG BUY** | NEW | $100–$120 | $180 | High | 12 BUY | 2026-11-06 |  | 1 |  |\n"
+    "| [FLO](FLO.md) |  | **BUY** | NEW | — | $10 | High | 12 BUY | 2026-11-07 |  | 1 |  |\n"
+    "| [CRWV](CRWV.md) |  | **PASS** | NEW | $100–$120 | $110 | High | 12 PASS | 2026-11-08 |  | 1 |  |\n"
+    "| [NU](NU.md) |  | **PASS/SELL** | NEW | $100–$120 | $110 | High | 12 PASS | 2026-11-09 |  | 1 |  |\n")
 
 
 class TestTheBestRanking:
@@ -1355,13 +1355,13 @@ class TestTheBestRanking:
 
 STALE_CORPUS = (
     "**Last updated:** 2026-12-04\n\n"
-    "| Ticker | Held | Decision | Δ vs Prior | Buy Zone | Price @ Analysis | Conv. | Council Vote | Date | Runs | Stale |\n"
-    "|---|---|---|---|---|---|---|---|---|---|---|\n"
-    "| [OLDW](OLDW.md) |  | **WAIT** | NEW | $100–$120 | $110 | High | 12 WAIT | 2026-06-20 | 1 | ⚠️ |\n"
-    "| [OLD](OLD.md) |  | **BUY** | NEW | $100–$120 | $110 | High | 12 BUY | 2026-06-21 | 1 | ⚠️ |\n"
-    "| [WT](WT.md) |  | **WAIT** | NEW | $100–$120 | $138 | Moderate | 12 WAIT | 2026-11-20 | 1 |  |\n"
-    "| [OLDP](OLDP.md) |  | **PASS** | NEW | $100–$120 | $110 | High | 12 PASS | 2026-06-21 | 1 | ⚠️ |\n"
-    "| [OLDF](OLDF.md) |  | **BUY** | NEW | $100–$120 | $168 | High | 12 BUY | 2026-06-21 | 1 | ⚠️ |\n")
+    "| Ticker | Held | Decision | Δ vs Prior | Buy Zone | Price @ Analysis | Conv. | Council Vote | Date | Updated | Runs | Stale |\n"
+    "|---|---|---|---|---|---|---|---|---|---|---|---|\n"
+    "| [OLDW](OLDW.md) |  | **WAIT** | NEW | $100–$120 | $110 | High | 12 WAIT | 2026-06-20 |  | 1 | ⚠️ |\n"
+    "| [OLD](OLD.md) |  | **BUY** | NEW | $100–$120 | $110 | High | 12 BUY | 2026-06-21 |  | 1 | ⚠️ |\n"
+    "| [WT](WT.md) |  | **WAIT** | NEW | $100–$120 | $138 | Moderate | 12 WAIT | 2026-11-20 |  | 1 |  |\n"
+    "| [OLDP](OLDP.md) |  | **PASS** | NEW | $100–$120 | $110 | High | 12 PASS | 2026-06-21 |  | 1 | ⚠️ |\n"
+    "| [OLDF](OLDF.md) |  | **BUY** | NEW | $100–$120 | $168 | High | 12 BUY | 2026-06-21 |  | 1 | ⚠️ |\n")
 
 
 def days_since(day):
@@ -1418,7 +1418,7 @@ class TestStaleVerdicts:
 
     def test_the_box_holds_at_most_five(self, client, tmp_path):
         rows = "".join(
-            f"| [S{n}](S{n}.md) |  | **BUY** | NEW | $100–$120 | $110 | High | 12 BUY | 2026-06-21 | 1 | ⚠️ |\n"
+            f"| [S{n}](S{n}.md) |  | **BUY** | NEW | $100–$120 | $110 | High | 12 BUY | 2026-06-21 |  | 1 | ⚠️ |\n"
             for n in range(7))
         index = tmp_path / "CORPUS_INDEX.md"
         index.write_text(STALE_CORPUS.split("| [OLDW]")[0] + rows, encoding="utf-8")

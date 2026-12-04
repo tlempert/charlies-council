@@ -361,3 +361,107 @@ class TestPriceAtAnalysisIsTheMarketPrice:
     def test_a_labelled_price_beats_a_trigger_price_above_it(self, tmp_path):
         body = "**Decision: WAIT**\nTRIGGER PRICE: $240\nCurrent price: $213.38\n"
         assert self._price(tmp_path, body) == "$213.38"
+
+
+# --- update notes: a light re-check that stands in for a stale report ---------
+
+import json
+
+
+def _analysis(decision="WAIT", zone="$162-$215", price="$300.00"):
+    return (f"**Decision: {decision}**\n**Buy Zone: {zone}**\n"
+            f"Current Price: {price}\n")
+
+
+def _update(update_date="2026-12-04", outcome="revised", decision="BUY",
+            buy_zone="$170–$226", price="$301.12", **extra):
+    block = {"ticker": "DELL", "analysis_date": "2026-11-29",
+             "update_date": update_date, "path": "ledger", "outcome": outcome,
+             "decision": decision, "buy_zone": buy_zone, "price": price}
+    block.update(extra)
+    return f"# DELL update\n\n```json update_verdict\n{json.dumps(block)}\n```\n"
+
+
+def _index_row(tmp_path, monkeypatch, files):
+    """Write the files into a reports folder, build the index, return DELL's cells."""
+    for name, body in files.items():
+        (tmp_path / name).write_text(body, encoding="utf-8")
+    monkeypatch.setattr(build_corpus_index, "REPORTS_DIR", str(tmp_path))
+    build_corpus_index.main()
+    text = (tmp_path / "CORPUS_INDEX.md").read_text(encoding="utf-8")
+    line = next(l for l in text.splitlines() if l.startswith("| [DELL]"))
+    return [c.strip() for c in line.strip("|").split("|")]
+
+
+# Ticker, Held, Decision, Δ, Buy Zone, Price, Conv., Vote, Date, Updated, Runs, Stale
+DECISION, DELTA, ZONE, PRICE, DATE, UPDATED, STALE = 2, 3, 4, 5, 8, 9, 11
+
+
+class TestUpdatesStandInForStaleReports:
+    def test_revised_update_overrides_decision_zone_and_staleness(self, tmp_path, monkeypatch):
+        cells = _index_row(tmp_path, monkeypatch, {
+            "DELL_Analysis_2026-08-01.md": _analysis("WAIT"),
+            "DELL_Update_2026-12-04.md": _update(outcome="revised", decision="BUY"),
+        })
+        assert cells[DECISION] == "**BUY**"
+        assert cells[DELTA] == "↑ from WAIT"
+        assert cells[ZONE] == "$170–$226" and cells[PRICE] == "$301.12"
+        assert cells[DATE] == "2026-08-01"
+        assert cells[UPDATED] == "2026-12-04 revised"
+        assert cells[STALE] == ""            # 125 days after the report, 0 after the update
+
+    def test_holds_update_keeps_the_decision_and_shows_no_change(self, tmp_path, monkeypatch):
+        cells = _index_row(tmp_path, monkeypatch, {
+            "DELL_Analysis_2026-08-01.md": _analysis("WAIT"),
+            "DELL_Update_2026-12-04.md": _update(outcome="holds", decision="WAIT"),
+        })
+        assert cells[DELTA] == "＝" and cells[UPDATED] == "2026-12-04 holds"
+        assert cells[STALE] == ""
+
+    def test_rerun_update_keeps_analysis_values_but_shows_updated(self, tmp_path, monkeypatch):
+        cells = _index_row(tmp_path, monkeypatch, {
+            "DELL_Analysis_2026-08-01.md": _analysis("WAIT"),
+            "DELL_Update_2026-12-04.md": _update(
+                outcome="rerun", decision=None, buy_zone=None, price=None),
+        })
+        assert cells[DECISION] == "**WAIT**" and cells[ZONE] == "$162–$215"
+        assert cells[PRICE] == "$300.00"
+        assert cells[UPDATED] == "2026-12-04 rerun"
+        assert cells[STALE] == "⚠️"
+
+    def test_update_older_than_latest_analysis_is_ignored(self, tmp_path, monkeypatch):
+        cells = _index_row(tmp_path, monkeypatch, {
+            "DELL_Analysis_2026-08-01.md": _analysis("WAIT"),
+            "DELL_Update_2026-09-01.md": _update(update_date="2026-09-01", decision="BUY"),
+            "DELL_Analysis_2026-11-01.md": _analysis("PASS"),
+        })
+        assert cells[DECISION] == "**PASS**" and cells[UPDATED] == ""
+
+    def test_newest_of_two_updates_wins(self, tmp_path, monkeypatch):
+        cells = _index_row(tmp_path, monkeypatch, {
+            "DELL_Analysis_2026-08-01.md": _analysis("WAIT"),
+            "DELL_Update_2026-10-01.md": _update(update_date="2026-10-01", decision="BUY"),
+            "DELL_Update_2026-12-04.md": _update(update_date="2026-12-04", decision="HOLD"),
+        })
+        assert cells[DECISION] == "**HOLD**" and cells[UPDATED] == "2026-12-04 revised"
+
+    def test_malformed_update_block_is_ignored(self, tmp_path, monkeypatch):
+        cells = _index_row(tmp_path, monkeypatch, {
+            "DELL_Analysis_2026-08-01.md": _analysis("WAIT"),
+            "DELL_Update_2026-12-04.md": "```json update_verdict\n{not json\n```\n",
+        })
+        assert cells[DECISION] == "**WAIT**" and cells[UPDATED] == ""
+
+
+class TestParseUpdate:
+    def test_reads_the_fenced_block(self):
+        got = build_corpus_index.parse_update(_update(outcome="holds", decision="WAIT"))
+        assert got["outcome"] == "holds" and got["decision"] == "WAIT"
+
+    @pytest.mark.parametrize("text", [
+        "no block here",
+        "```json update_verdict\n[1, 2]\n```",
+        _update(outcome="maybe"),
+    ])
+    def test_absent_invalid_or_unknown_outcome_is_none(self, text):
+        assert build_corpus_index.parse_update(text) is None

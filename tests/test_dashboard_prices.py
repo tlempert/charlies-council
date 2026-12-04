@@ -75,7 +75,7 @@ class TestTheBackgroundRefresher:
     def corpus_with(self, tmp_path, *tickers):
         path = tmp_path / "CORPUS_INDEX.md"
         path.write_text("".join(
-            f"| [{t}]({t}.md) |  | **BUY** | NEW | — | — | — | — | 2026-01-11 | 1 |  |\n"
+            f"| [{t}]({t}.md) |  | **BUY** | NEW | — | — | — | — | 2026-01-11 |  | 1 |  |\n"
             for t in tickers), encoding="utf-8")
         return str(path)
 

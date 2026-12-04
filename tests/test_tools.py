@@ -2835,10 +2835,10 @@ class TestLocalCostOfEquity:
 
 _CORPUS = """# Silicon Council — Corpus Index
 
-| Ticker | Held | Decision | Δ vs Prior | Buy Zone | Price @ Analysis | Conv. | Council Vote | Date | Runs | Stale |
-|--------|------|----------|-----------|---------|------------------|-------|-------------|------|------|-------|
-| [MC.PA](MC.PA_Analysis_2026-10-04.md) |  | **WAIT** | ＝ | €233–€280 | €378.55 | Moderate | 0 BUY, 5 WAIT | 2026-10-04 | 2 |  |
-| [MC](MC_Analysis_2026-01-01.md) |  | **PASS** | NEW | — | $50.00 | Low | — | 2026-01-01 | 1 |  |
+| Ticker | Held | Decision | Δ vs Prior | Buy Zone | Price @ Analysis | Conv. | Council Vote | Date | Updated | Runs | Stale |
+|--------|------|----------|-----------|---------|------------------|-------|-------------|------|------|------|-------|
+| [MC.PA](MC.PA_Analysis_2026-10-04.md) |  | **WAIT** | ＝ | €233–€280 | €378.55 | Moderate | 0 BUY, 5 WAIT | 2026-10-04 |  | 2 |  |
+| [MC](MC_Analysis_2026-01-01.md) |  | **PASS** | NEW | — | $50.00 | Low | — | 2026-01-01 |  | 1 |  |
 """
 
 

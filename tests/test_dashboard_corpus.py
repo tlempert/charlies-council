@@ -46,6 +46,18 @@ class TestReadingTheTable:
         assert row["vote"] == "4 PASS | 1 SELL | 6 WAIT"
         assert row["date"] == "2026-04-17"
 
+    def test_row_reads_updated_column(self):
+        rows = {r["ticker"]: r for r in corpus.load(FIXTURE)}
+        assert rows["ACN"]["updated"] == "2026-08-30 holds"
+        assert rows["FLO"]["updated"] == ""
+        assert rows["ACN"]["runs"] == 1 and rows["ACN"]["stale"] is False
+
+    def test_vote_with_pipes_still_parses_with_updated_column(self):
+        row = next(r for r in corpus.load(FIXTURE) if r["ticker"] == "INTC")
+        assert row["vote"] == "4 PASS | 1 SELL | 6 WAIT"
+        assert row["updated"] == "2026-05-02 rerun"
+        assert row["date"] == "2026-04-17" and row["stale"] is True
+
     def test_a_row_that_is_not_a_row_is_skipped_rather_than_breaking_the_page(self):
         assert [r["ticker"] for r in corpus.load(FIXTURE)].count("OOPS") == 0
 
@@ -89,8 +101,8 @@ class TestStatusLine:
     def test_an_index_with_no_last_updated_line_still_reports_a_count(self, tmp_path):
         path = tmp_path / "CORPUS_INDEX.md"
         path.write_text(
-            "| Ticker | Held | Decision | Δ | Buy Zone | Price | Conv. | Vote | Date | Runs | Stale |\n"
-            "| [FLO](FLO.md) |  | **BUY** | NEW | — | — | — | — | 2026-01-11 | 1 |  |\n",
+            "| Ticker | Held | Decision | Δ | Buy Zone | Price | Conv. | Vote | Date | Updated | Runs | Stale |\n"
+            "| [FLO](FLO.md) |  | **BUY** | NEW | — | — | — | — | 2026-01-11 |  | 1 |  |\n",
             encoding="utf-8")
         assert corpus.status(path) == "1 tickers"
 

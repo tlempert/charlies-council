@@ -12,9 +12,9 @@ from pathlib import Path
 
 INDEX_NAME = "CORPUS_INDEX.md"
 
-# Ticker, Held, Decision, Δ vs Prior, Buy Zone, Price, Conv. | Vote | Date, Runs, Stale
-_COLUMNS = 11
-_LEADING, _TRAILING = 7, 3
+# Ticker, Held, Decision, Δ vs Prior, Buy Zone, Price, Conv. | Vote | Date, Updated, Runs, Stale
+_COLUMNS = 12
+_LEADING, _TRAILING = 7, 4
 _LINK = re.compile(r"^\[([^\]]+)\]\(([^)]*)\)$")
 _UPDATED = re.compile(r"\*\*Last updated:\*\*\s*(\S+)")
 
@@ -160,7 +160,7 @@ def _row(cells):
     link = _LINK.match(cells[0])
     if not link:
         return None
-    date, runs, stale = cells[-_TRAILING:]
+    date, updated, runs, stale = cells[-_TRAILING:]
     if not runs.isdigit():
         return None
     return {
@@ -168,5 +168,5 @@ def _row(cells):
         "held": bool(cells[1]), "decision": cells[2].strip("*"), "delta": cells[3],
         "buy_zone": cells[4], "price": cells[5], "conviction": cells[6],
         "vote": " | ".join(cells[_LEADING:len(cells) - _TRAILING]),
-        "date": date, "runs": int(runs), "stale": bool(stale),
+        "date": date, "updated": updated, "runs": int(runs), "stale": bool(stale),
     }

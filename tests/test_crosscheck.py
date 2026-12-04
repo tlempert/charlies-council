@@ -110,10 +110,10 @@ def test_parse_rejects_bad_outcome_or_missing_keys():
 def test_timeout_counts_as_unavailable(env):
     bindir, d, mp = env
     mp.setenv("CX", str(bindir / "missing"))
-    (bindir / "gemini").write_text("#!/bin/sh\nsleep 5\n")
+    (bindir / "gemini").write_text("#!/bin/sh\nexec sleep 60\n")
     (bindir / "gemini").chmod(0o755)
     fake(bindir / "claude", json.dumps(GOOD))
-    mp.setattr(crosscheck, "TIMEOUT", 0.5)
+    mp.setattr(crosscheck, "TIMEOUT", 1.5)
     assert crosscheck.run(str(d))["rung"] == "claude"
 
 
@@ -146,7 +146,7 @@ def test_each_rung_gets_its_exact_argv_and_the_prompt_on_stdin(env, tmp_path):
     gm = (tmp_path / "gm.argv").read_text().split("\n")[:-1]
     assert gm[:4] == ["--skip-trust", "-m", "g-test", "-p"] and len(gm) == 5
     assert (tmp_path / "cl.argv").read_text().split("\n")[:-1] == [
-        "-p", "--model", "opus", "--strict-mcp-config", "--tools", "", "--no-session-persistence"]
+        "-p", "--model", "opus", "--strict-mcp-config", "--tools", ""]
     want = crosscheck.prompt(str(d))
     for k in ("cx", "gm", "cl"):
         assert (tmp_path / f"{k}.stdin").read_text() == want

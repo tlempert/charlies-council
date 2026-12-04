@@ -108,7 +108,8 @@ def _ask(rung, text, d):
                    "Follow the instructions in the input on stdin and answer exactly as it asks."]
         else:
             cmd = ["claude", "-p", "--model", "opus", "--strict-mcp-config",
-                   "--tools", "", "--no-session-persistence"]
+                   "--tools", ""]
+            # No --no-session-persistence: on Claude Code 2.1.336 (2026-12) it makes -p print nothing.
         answer = _exec(cmd, text, cwd=empty)
     with open(os.path.join(d, f"crosscheck.{rung}.txt"), "w") as f:
         f.write(answer)

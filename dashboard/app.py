@@ -4,6 +4,7 @@ Reachable from a phone through Tailscale Funnel, which terminates TLS and
 forwards with no client identity, so the password and a signed cookie are the
 entire security model and the rate limit is process-wide.
 """
+import datetime
 import hashlib
 import hmac
 import html
@@ -110,7 +111,11 @@ body { font: 16px/1.5 -apple-system, system-ui, sans-serif; margin: 0; padding: 
 h1 { font-size: 1.25rem; margin: 0 0 .25rem; }
 h2 { font-size: 1rem; margin: 1.5rem 0 .5rem; font-weight: 600; opacity: .65; }
 a { color: inherit; }
-nav { display: flex; gap: 1rem; font-size: .85rem; margin-bottom: 1rem; opacity: .7; }
+nav { display: flex; gap: 1rem; font-size: .85rem; margin-bottom: 1rem; }
+nav a { opacity: .7; text-decoration: none; }
+nav a[aria-current] { opacity: 1; font-weight: 700; }
+footer { margin: 2rem 0 .5rem; font-size: .8rem; opacity: .6; }
+footer button { border: none; padding: 0; background: none; font: inherit; }
 form.row { display: flex; gap: .5rem; margin: .5rem 0 1rem; }
 input, textarea, button { font: inherit; padding: .6rem .7rem; border-radius: .4rem;
                           border: 1px solid rgba(128,128,128,.45); background: transparent;
@@ -260,10 +265,9 @@ td.stale { opacity: .5; }
 }
 """
 
-NAV = ('<nav><a href="/">Jobs</a><a href="/metrics">Metrics</a>'
-       '<form method="post" action="/logout" style="margin:0">'
-       '<button style="border:none;padding:0;background:none;font:inherit;opacity:.7">Log out</button>'
-       '</form></nav>')
+TABS = (("/", "Watchlist"), ("/ideas", "Ideas"), ("/runs", "Runs"))
+FOOTER = ('<footer><form method="post" action="/logout" style="margin:0">'
+          "<button>Log out</button></form></footer>")
 
 
 # Every section folds; the browser remembers how the reader left each, across pages and
@@ -287,11 +291,15 @@ document.querySelectorAll('details[id]').forEach(function (d) {
 """
 
 
-def page(title, body, nav=True):
+def page(title, body, tab=None, nav=True):
+    """`tab` is the path of the tab this page belongs to; the nav marks it."""
+    tabs = "<nav>" + "".join(
+        f'<a href="{href}"{" aria-current=page" if href == tab else ""}>{label}</a>'
+        for href, label in TABS) + "</nav>"
     return (f"<!doctype html><html lang=en><head><meta charset=utf-8>"
             f"<meta name=viewport content='width=device-width,initial-scale=1'>"
             f"<title>{html.escape(title)}</title><style>{CSS}</style></head><body>"
-            f"{NAV if nav else ''}{body}{FOLD_JS}</body></html>")
+            f"{tabs if nav else ''}{body}{FOOTER if nav else ''}{FOLD_JS}</body></html>")
 
 
 def section(section_id, title, body, opened=True, note=""):
@@ -362,20 +370,36 @@ ANALYZE_FORM = ('<form class=row method="post" action="/jobs">'
 def index_page(store, corpus_path, message="", params=None):
     """What the phone is opened for: what is running, then what is worth buying."""
     note = f"<p class=err>{e(message)}</p>" if message else ""
+    return page("Silicon Council",
+                "<h1>Silicon Council</h1>" + note + ANALYZE_FORM + _running_strip(store.list_jobs(50)) +
+                watchlist_section(corpus_path, params) + KEEP_SCROLL_JS, tab="/")
+
+
+def ideas_page(store, message=""):
+    """What could be run next: the names waiting, and a scan for more."""
+    note = f"<p class=err>{e(message)}</p>" if message else ""
+    candidates = store.list_candidates()
+    return page("Council — ideas",
+                "<h1>Ideas</h1>" + note +
+                section("candidates", "Candidates", candidates_section(candidates),
+                        note=f"{len(candidates)} waiting") +
+                section("discover", "Find candidates", DISCOVER_FORM), tab="/ideas")
+
+
+def runs_page(store):
+    """Every run, newest first, with what it cost: what is in flight above the history."""
     jobs = store.list_jobs(50)
     rows = "".join(_run_row(store, job) for job in jobs)
-    table = ("<div class=scroll><table><tr><th>Ticker<th>State<th>Step / verdict<th class=nw>Elapsed</tr>"
-             + rows + "</table></div>") if rows else "<p class=muted>Nothing has run yet.</p>"
     failed = sum(1 for job in jobs if job["state"] == "failed")
-    candidates = store.list_candidates()
-    return page("Silicon Council",
-                "<h1>Silicon Council</h1>" + note + ANALYZE_FORM + _running_strip(jobs) +
-                watchlist_section(corpus_path, params) +
-                section("candidates", "Candidates", candidates_section(candidates), opened=False,
-                        note=f"{len(candidates)} waiting") +
-                section("runs", "Run history", table, opened=False,
-                        note=f"{len(jobs)}{'+' if len(jobs) == 50 else ''} runs · {failed} failed") +
-                section("discover", "Find candidates", DISCOVER_FORM, opened=False) + KEEP_SCROLL_JS)
+    history = (f"<p class=muted>{len(jobs)}{'+' if len(jobs) == 50 else ''} runs · {failed} failed</p>"
+               "<div class=scroll><table><tr><th>Ticker<th>State<th>Verdict<th class=nw>Wall<th>Cost"
+               "<th class=sm-hide>Turns<th class=sm-hide>Fallbacks</tr>"
+               + rows + "</table></div>") if rows else "<p class=muted>Nothing has run yet.</p>"
+    return page("Council — runs",
+                "<h1>Runs</h1>" + (_running_strip(jobs) or "<p class=muted>Nothing running.</p>") +
+                history +
+                '<p class=muted><a href="/metrics.jsonl">metrics.jsonl</a> — one row per run.</p>',
+                tab="/runs")
 
 
 def _running_strip(jobs):
@@ -398,13 +422,19 @@ def _running_strip(jobs):
 
 
 def _run_row(store, job):
-    """One line per run: a scan says what it is hunting, an analysis says where it is."""
+    """One line per run: a scan says what it is hunting, an analysis says where it is,
+    and a measured run what it took."""
     discover = job["kind"] == "discover"
     label = f"Find candidates: {job['ticker']}" if discover else job["ticker"]
     cell = "" if discover else " class=nw"
+    m = store.get_metrics(job["id"]) or {}
+    cost = "" if m.get("cost_usd") is None else "$%.2f" % m["cost_usd"]
+    fallbacks = len(m.get("fallbacks") or []) if m else ""
     return (f"<tr><td{cell}><a href=\"/jobs/{e(job['id'])}\"><b>{e(label)}</b></a></td>"
             f"<td class={e(job['state'])}>{e(job['state'])}</td><td>{_run_progress(store, job)}</td>"
-            f"<td class=nw>{_ago(elapsed_of(job))}</td></tr>")
+            f"<td class=nw>{_ago(m.get('wall_seconds') or elapsed_of(job))}</td>"
+            f"<td class=nw>{cost}</td><td class=sm-hide>{e(m.get('num_turns') or '')}</td>"
+            f"<td class=sm-hide>{fallbacks}</td></tr>")
 
 
 _STEP_LABELS = dict(progress.STEPS)
@@ -462,10 +492,16 @@ def candidates_section(candidates):
 # --- the watchlist ------------------------------------------------------------
 
 #: Views that order or narrow the list; a verdict is a view too.
-_VIEWS = ("closest", "inzone", "newest", "held", "az")
+_VIEWS = ("best", "closest", "inzone", "newest", "held", "az")
 _STATE_RANK = {"in": 0, "below": 1, "above": 2, None: 3}
 #: Verdicts that say no: in their zone or not, they are not something to buy.
-_NO = ("PASS", "SELL")
+_NO = ("PASS", "SELL", "PASS/SELL")
+_DECISION_RANK = {"STRONG BUY": 0, "BUY": 1, "WAIT": 2, "HOLD": 3, "TOO UNCERTAIN": 4}
+BEST_NOTE = ("Best: fresh verdicts first, then buyable now (in zone or ≤10% above), "
+             "then verdict, then conviction.")
+#: An old verdict at a good price is worth a re-run; at most this many are offered.
+_REFRESH_DECISIONS = ("STRONG BUY", "BUY", "WAIT")
+_REFRESH_LIMIT = 5
 
 
 def _buyable_in_zone(r, far):
@@ -473,17 +509,18 @@ def _buyable_in_zone(r, far):
 
 
 def watchlist_section(corpus_path, params=None):
-    """The corpus as a buying list: in-zone first, then how far each of the rest is."""
+    """The corpus as a buying list, best first; above it, old verdicts at a good price."""
     view = (params or {}).get("view")
     if view not in _VIEWS + corpus.DECISIONS:
-        view = "closest"
+        view = "best"
     everything = corpus.load(corpus_path)
     cached = prices.load()
     far = {r["ticker"]: corpus.distance(r, cached["prices"].get(r["ticker"])) for r in everything}
     items = "".join(_watch_item(r, far[r["ticker"]]) for r in _watch_view(everything, far, view)) \
         or "<p class=muted>No analyses to show.</p>"
-    return section("analyzed", "Watchlist",
-                   _chips(everything, far, view) + items +
+    return _refresh_section(everything, far) + section("analyzed", "Watchlist",
+                   _chips(everything, far, view) +
+                   (f"<p class=muted>{e(BEST_NOTE)}</p>" if view == "best" else "") + items +
                    f"<p class=muted>{e(corpus.status(corpus_path))}</p>",
                    opened=True, note=f"{len(everything)} · {_prices_note(cached['fetched_at'])}")
 
@@ -495,10 +532,56 @@ def _prices_note(fetched_at):
     return "prices " + time.strftime(stamp, time.localtime(fetched_at))
 
 
+def _refresh_section(rows, far):
+    """Old verdicts that would be bought today: the ones a fresh run could change most."""
+    due = [r for r in rows if r["stale"] and r["decision"] in _REFRESH_DECISIONS
+           and _price_band(far[r["ticker"]]) == 0]
+    if not due:
+        return ""
+    items = "".join(_refresh_item(r, far[r["ticker"]])
+                    for r in sorted(due, key=lambda r: _best_key(r, far[r["ticker"]]))[:_REFRESH_LIMIT])
+    return section("refresh", "Worth a fresh look", items, note="old verdicts at a good price")
+
+
+def _refresh_item(r, far):
+    conviction = f' <span class=muted>{e(r["conviction"])}</span>' if r["conviction"] not in ("", "—") else ""
+    try:
+        age = f" · {(datetime.date.today() - datetime.date.fromisoformat(r['date'])).days} days old"
+    except ValueError:
+        age = ""
+    return ("<div class=wl><div class=l1><span class=grow>"
+            f'<a href="{e(runner.REPORT_BASE)}/{e(urllib.parse.quote(r["ticker"]))}.html">'
+            f"<b>{e(r['ticker'])}</b></a> {verdict(r['decision'])}{conviction}</span>"
+            f"{_distance_badge(far)}</div>"
+            f"<div class=l2><span class=grow>{e(r['date'])}{age}</span>{_rerun_form(r['ticker'])}</div></div>")
+
+
+def _rerun_form(ticker):
+    return (f'<form class=inline method="post" action="/jobs">'
+            f'<input type=hidden name=ticker value="{e(ticker)}"><button>Re-run</button></form>')
+
+
+def _best_key(r, d):
+    """No last; then fresh before stale; then buyable now, verdict, conviction, distance."""
+    return (r["decision"] in _NO, r["stale"], _price_band(d), _DECISION_RANK.get(r["decision"], 5),
+            corpus.conviction_rank(r["conviction"]), d["pct"] is None, d["pct"] or 0,
+            r["ticker"].lower())
+
+
+def _price_band(d):
+    """0: buyable now (in zone, below it, or within 10% above); 1: within 25%; 2: the rest."""
+    if d["state"] in ("in", "below") or (d["state"] == "above" and d["pct"] <= .10):
+        return 0
+    return 1 if d["state"] == "above" and d["pct"] <= .25 else 2
+
+
 def _watch_view(rows, far, view):
     def closest(r):
         d = far[r["ticker"]]
         return r["decision"] in _NO, _STATE_RANK[d["state"]], d["pct"] or 0, r["ticker"].lower()
+
+    def best(r):
+        return _best_key(r, far[r["ticker"]])
     if view == "newest":
         return sorted(sorted(rows, key=lambda r: r["ticker"].lower()), key=lambda r: r["date"], reverse=True)
     if view == "az":
@@ -509,14 +592,14 @@ def _watch_view(rows, far, view):
         rows = [r for r in rows if r["held"]]
     elif view in corpus.DECISIONS:
         rows = corpus.filter_rows(rows, view)
-    return sorted(rows, key=closest)
+    return sorted(rows, key=closest if view == "closest" else best)
 
 
 def _chips(rows, far, active):
     """How much of the corpus says each thing, and one tap to see only that."""
     counts = {d: sum(1 for r in rows if r["decision"] == d) for d in corpus.DECISIONS}
     in_zone = sum(1 for r in rows if _buyable_in_zone(r, far))
-    chips = ([("closest", "Closest"), ("inzone", f"In zone ({in_zone})")] +
+    chips = ([("best", "Best"), ("closest", "Closest"), ("inzone", f"In zone ({in_zone})")] +
              [(d, f"{d} ({counts[d]})") for d in corpus.DECISIONS if counts[d]] +
              [("newest", "Newest"), ("held", "Held"), ("az", "A–Z")])
     return "<p class=chips>" + "".join(
@@ -537,10 +620,7 @@ def _watch_item(r, far):
             f"<b>{e(r['ticker'])}</b></a>{_memo_link(r['ticker'])} {verdict(r['decision'])}{conviction}"
             f"</span>{_distance_badge(far, quiet=r['decision'] in _NO)}</div>"
             f"<div class=l2><span class=grow>{' · '.join(f for f in facts if f)}</span>"
-            f"{_vote_bar(r['vote'])}"
-            f'<form class=inline method="post" action="/jobs">'
-            f'<input type=hidden name=ticker value="{e(r["ticker"])}"><button>Re-run</button>'
-            "</form></div></div>")
+            f"{_vote_bar(r['vote'])}{_rerun_form(r['ticker'])}</div></div>")
 
 
 def _price_fact(r, far):
@@ -690,7 +770,7 @@ def job_page(store, job, corpus_path=None):
         details = section("details", "Run details",
                           meta + (_timings(snapshot["steps"], snapshot["gate_passes"]) if snapshot else ""),
                           opened=False)
-        return page(f"{label} — council", head + pipeline + questions + details)
+        return page(f"{label} — council", head + pipeline + questions + details, tab="/runs")
 
     body = _discovery_body(store, job) if discover else _pipeline_body(snapshot, active) if snapshot else ""
     head = f"<h1>{e(label)} <span class=muted>{e(job['state'])}</span></h1>" + meta
@@ -713,7 +793,7 @@ def job_page(store, job, corpus_path=None):
 
     return page(f"{label} — council",
                 head + body + questions +
-                (POLL_JS.replace("@STATE@", job["state"]) if active else ""))
+                (POLL_JS.replace("@STATE@", job["state"]) if active else ""), tab="/runs")
 
 
 def _verdict_card(store, job, corpus_path):
@@ -823,7 +903,7 @@ def _discovery_body(store, job):
         if job["started_at"] else []
     if added:
         body += section("added", "Added to candidates", "<p class=chips>" + "".join(
-            f'<a href="/">{e(c["ticker"])}</a>' for c in added) + "</p>")
+            f'<a href="/ideas">{e(c["ticker"])}</a>' for c in added) + "</p>")
     return body
 
 
@@ -839,22 +919,6 @@ def _discovery_result(job_id):
 def _fallback_count(workers):
     return sum(1 for w in workers
                if w["status"] != "ok" or (w["first_pool"] and w["pool"] != w["first_pool"]))
-
-
-def metrics_page(store):
-    rows = "".join(
-        f"<tr><td><a href=\"/jobs/{e(m['job_id'])}\">{e(m['ticker'])}</a></td>"
-        f"<td>{e(m['verdict'] or '—')}</td><td>{_ago(m['wall_seconds'])}</td>"
-        f"<td>{'' if m['cost_usd'] is None else '$%.2f' % m['cost_usd']}</td>"
-        f"<td>{e(m['num_turns'] or '—')}</td><td>{len(m['fallbacks'] or [])}</td>"
-        f"<td>{e(m['gate_passes'] or 0)}</td><td>{e(m['resumes'] or 0)}</td>"
-        f"<td>{e(m['stopped_at'] or '—')}</td></tr>" for m in store.all_metrics())
-    table = ("<div class=scroll><table><tr><th>Ticker<th>Verdict<th>Wall<th>Cost<th>Turns<th>Fallbacks<th>Gate"
-             "<th>Resumes<th>Stopped</tr>"
-             + rows + "</table></div>") if rows else "<p class=muted>No runs measured yet.</p>"
-    return page("Council — metrics",
-                "<h1>Metrics</h1>" + section("metrics", "Runs", table) +
-                '<p class=muted><a href="/metrics.jsonl">metrics.jsonl</a> — one row per run.</p>')
 
 
 # --- server -------------------------------------------------------------------
@@ -918,8 +982,12 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/":
             return self._send(200, index_page(self.store, self._corpus_path(),
                                               params.get("error", ""), params))
+        if path == "/ideas":
+            return self._send(200, ideas_page(self.store, params.get("error", "")))
+        if path == "/runs":
+            return self._send(200, runs_page(self.store))
         if path == "/metrics":
-            return self._send(200, metrics_page(self.store))
+            return self._redirect("/runs")
         if path == "/metrics.jsonl":
             lines = "".join(json.dumps(m, default=str) + "\n" for m in self.store.all_metrics())
             return self._send(200, lines, "application/x-ndjson")
@@ -990,20 +1058,20 @@ class _Handler(BaseHTTPRequestHandler):
             self.store.add_candidate(form.get("ticker", ""), form.get("source") or "manual",
                                      (form.get("note") or "").strip())
         except ValueError as exc:
-            return self._redirect("/?error=" + urllib.parse.quote(str(exc)))
-        return self._redirect("/")
+            return self._redirect("/ideas?error=" + urllib.parse.quote(str(exc)))
+        return self._redirect("/ideas")
 
     def _candidate_post(self, ticker, action):
         if action == "remove":
             self.store.remove_candidate(ticker)
-            return self._redirect("/")
+            return self._redirect("/ideas")
         try:
             job_id = self.store.enqueue(ticker)
         except ValueError:
             # Already queued or running: that run is the answer, not an error.
             active = self.store.active_job(ticker)
             if active is None:
-                return self._redirect("/")
+                return self._redirect("/ideas")
             job_id = active["id"]
         self.store.link_candidate_job(ticker, job_id)
         return self._redirect(f"/jobs/{job_id}")

@@ -203,3 +203,24 @@ class TestDistanceToTheBuyZone:
         """VEEV's row has a zone but no price: the live quote is still worth showing."""
         assert corpus.distance(_priced(price="—"), 150.0)["state"] == "above"
         assert corpus.distance(_priced(price="—"), 15000.0)["live"] is False
+
+
+class TestRankingConviction:
+    """Conviction is free text; the watchlist reads it as an order, high first."""
+
+    def test_high_comes_first_whatever_its_case(self):
+        assert corpus.conviction_rank("High") == 0
+        assert corpus.conviction_rank("HIGH") == 0
+
+    def test_moderate_to_high_sits_between_high_and_moderate(self):
+        assert corpus.conviction_rank("Moderate-to-High") == 1
+        assert corpus.conviction_rank("high-moderate") == 1
+
+    def test_moderate_then_low(self):
+        assert corpus.conviction_rank("MODERATE") == 2
+        assert corpus.conviction_rank("Moderate") == 2
+        assert corpus.conviction_rank("Low") == 3
+
+    def test_anything_that_is_not_a_conviction_goes_last(self):
+        for text in ("Too", "—", "", None):
+            assert corpus.conviction_rank(text) == 4

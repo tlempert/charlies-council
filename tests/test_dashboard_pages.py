@@ -299,13 +299,13 @@ class TestContinuingARunThatStoppedShort:
 
     def test_the_runs_table_says_where_a_run_that_stopped_short_got_to(
             self, client, store, stopped):
-        assert "stopped at experts" in client.get("/")[1]
+        assert "stopped at experts" in client.get("/runs")[1]
 
     def test_the_runs_table_still_shows_the_verdict_of_a_finished_run(
             self, client, store, council_root, stopped):
         finish_the_pipeline(council_root)
         store.save_metrics(stopped, {"verdict": "WAIT"})
-        body = client.get("/")[1]
+        body = client.get("/runs")[1]
         assert "stopped at" not in body
         assert "<span class=d-wait>WAIT</span>" in body
 
@@ -329,7 +329,7 @@ class TestASettledJobKeepsTheOutcomeItSettledWith:
         assert "https://example.test/ADBE.html" in body
         assert "Pipeline stopped" not in body
         assert "Continue run" not in body
-        table = client.get("/")[1]
+        table = client.get("/runs")[1]
         assert "stopped at" not in table
         assert "<span class=d-wait>WAIT</span>" in table
 
@@ -538,7 +538,7 @@ class TestCancelAndQuestions:
         assert store.questions_for(job_id) == []
 
 
-class TestMetricsPages:
+class TestTheRunsPageCarriesTheMetrics:
     @pytest.fixture
     def measured(self, store):
         job_id = store.enqueue("ADBE")
@@ -549,9 +549,13 @@ class TestMetricsPages:
                                     "fallbacks": [{"key": "lynch", "pool": "codex:luna", "status": "ok"}]})
         return job_id
 
-    def test_the_metrics_page_shows_a_row_per_run(self, client, measured):
-        body = client.get("/metrics")[1]
-        assert "ADBE" in body and "WAIT" in body and "$11.25" in body
+    def test_the_runs_page_shows_a_row_per_run_with_its_cost(self, client, measured):
+        body = client.get("/runs")[1]
+        assert "ADBE" in body and "<span class=d-wait>WAIT</span>" in body and "$11.25" in body
+
+    def test_the_old_metrics_address_lands_on_the_runs_page(self, client, measured):
+        assert client.get("/metrics")[0] == 303
+        assert client.location == "/runs"
 
     def test_metrics_jsonl_is_one_json_object_per_run(self, client, measured):
         status, body = client.get("/metrics.jsonl")
@@ -560,15 +564,15 @@ class TestMetricsPages:
         assert rows[0]["ticker"] == "ADBE"
         assert rows[0]["fallbacks"][0]["key"] == "lynch"
 
-    def test_the_metrics_page_counts_resumes_and_names_the_step_a_run_died_on(self, client, store):
+    def test_the_runs_page_names_the_step_a_run_died_on(self, client, store):
         job_id = store.enqueue("KNSL")
+        store.mark_running(job_id, "sess-1")
+        store.finish(job_id, "done")
         store.save_metrics(job_id, {"resumes": 2, "stopped_at": "experts"})
-        body = client.get("/metrics")[1]
-        assert "<th>Resumes" in body and "<th>Stopped" in body
-        assert "experts" in body
+        assert "stopped at experts" in client.get("/runs")[1]
 
-    def test_an_unmeasured_install_still_renders_the_page(self, client):
-        assert "No runs measured yet" in client.get("/metrics")[1]
+    def test_an_empty_install_still_renders_the_page(self, client):
+        assert "Nothing has run yet" in client.get("/runs")[1]
 
 
 class TestTheLocalVerdict:
@@ -626,14 +630,15 @@ class TestTheWatchlist:
         assert "https://tlempert.github.io/investor-reports/ACN_memo.html" in body
         assert "FLO_memo.html" not in body
 
-    def test_the_default_order_is_in_zone_then_above_then_unknown(self, client):
-        body = client.get("/")[1]
+    def test_closest_is_in_zone_then_above_then_unknown(self, client):
+        body = client.get("/?view=closest")[1]
         a, d, i, f, t = report_order(body, "ACN", "DNP.WA", "INTC", "FLO", "TCEHY")
         assert a < d < i < f < t
 
     def test_below_the_zone_comes_before_above_it(self, client):
         cache_prices({"INTC": 40.0, "ACN": 200.0})
-        body = client.get("/")[1]
+        body = client.get("/?view=closest")[1]
+        body = body[body.index("<details id=analyzed"):]      # INTC is also in the fresh-look box
         d, i, a, f = report_order(body, "DNP.WA", "INTC", "ACN", "FLO")
         assert d < i < a < f
 
@@ -716,7 +721,7 @@ class TestAPassIsNotABuyingChance:
         return client
 
     def test_closest_puts_a_pass_after_every_live_decision(self, passed_in_zone):
-        body = passed_in_zone.get("/")[1]
+        body = passed_in_zone.get("/?view=closest")[1]
         adbe, nu, crwv = report_order(body, "ADBE", "NU", "CRWV")
         assert adbe < nu < crwv
 
@@ -734,10 +739,10 @@ class TestAPassIsNotABuyingChance:
 class TestTheWatchlistChips:
     """Sixty rows on a phone: the chips are the whole interface."""
 
-    def test_closest_is_the_chip_in_force_by_default(self, client):
+    def test_best_is_the_chip_in_force_by_default(self, client):
         body = client.get("/")[1]
-        assert "<span class=on>Closest</span>" in body
-        for view in ("newest", "held", "az", "inzone", "BUY", "WAIT"):
+        assert "<span class=on>Best</span>" in body
+        for view in ("closest", "newest", "held", "az", "inzone", "BUY", "WAIT"):
             assert f'href="/?view={view}#analyzed"' in body
 
     def test_the_chips_count_the_whole_corpus_not_the_filtered_view(self, client):
@@ -773,7 +778,7 @@ class TestTheWatchlistChips:
     def test_a_view_nobody_has_is_the_default_rather_than_an_error(self, client):
         status, body = client.get("/?view=sideways")
         assert status == 200
-        assert "<span class=on>Closest</span>" in body
+        assert "<span class=on>Best</span>" in body
 
 
 class TestThePageOnAPhone:
@@ -782,18 +787,19 @@ class TestThePageOnAPhone:
     def test_every_table_scrolls_sideways_inside_its_own_box(self, client, store):
         store.add_candidate("FLO", "manual", "a note")
         store.enqueue("ADBE")
-        body = client.get("/")[1]
-        assert body.count("<table") == body.count("<div class=scroll><table") > 0
+        for path in ("/ideas", "/runs"):
+            body = client.get(path)[1]
+            assert body.count("<table") == body.count("<div class=scroll><table") > 0
 
     def test_low_value_columns_fold_away_on_a_narrow_screen(self, client, store):
         store.add_candidate("FLO", "manual", "a note")
-        body = client.get("/")[1]
+        body = client.get("/ideas")[1]
         assert "sm-hide" in body
         assert "@media (max-width: 520px)" in body and ".sm-hide { display: none; }" in body
 
     def test_a_long_candidate_note_is_one_clipped_line_with_the_whole_note_on_hover(self, client, store):
         store.add_candidate("FLO", "manual", "a very long reason " * 10)
-        body = client.get("/")[1]
+        body = client.get("/ideas")[1]
         assert '<td class=note title="a very long reason' in body
         assert "td.note {" in body and "text-overflow: ellipsis" in body
 
@@ -835,16 +841,18 @@ class TestTheRunningStrip:
 
 class TestTheCandidateList:
     def test_an_empty_queue_says_so_rather_than_showing_an_empty_table(self, client):
-        assert "Nothing is waiting" in client.get("/")[1]
+        assert "Nothing is waiting" in client.get("/ideas")[1]
 
     def test_adding_a_candidate_puts_it_on_the_page_with_its_note(self, client, store):
         assert client.post("/candidates", {"ticker": "adbe", "note": "subscription cash"})[0] == 303
-        body = client.get("/")[1]
+        assert client.location == "/ideas"
+        body = client.get("/ideas")[1]
         assert "ADBE" in body and "subscription cash" in body and "manual" in body
 
     def test_a_candidate_that_is_not_a_ticker_comes_back_with_the_reason(self, client, store):
         client.post("/candidates", {"ticker": "not a ticker"})
         assert store.list_candidates() == []
+        assert client.location.startswith("/ideas?error=")
         assert "not a ticker" in client.get(client.location)[1]
 
     def test_analyzing_a_candidate_queues_it_and_lands_on_the_job(self, client, store):
@@ -866,7 +874,7 @@ class TestTheCandidateList:
     def test_a_queued_candidate_shows_its_state_and_links_to_the_run(self, client, store):
         store.add_candidate("ADBE", "manual", "")
         client.post("/candidates/ADBE/analyze", {})
-        body = client.get("/")[1]
+        body = client.get("/ideas")[1]
         assert "queued" in body
         assert f'/jobs/{store.list_candidates()[0]["job_id"]}' in body
 
@@ -874,16 +882,17 @@ class TestTheCandidateList:
         store.add_candidate("ADBE", "manual", "")
         client.post("/candidates/ADBE/analyze", {})
         store.finish(store.list_jobs()[0]["id"], "done")
-        assert "Nothing is waiting" in client.get("/")[1]
+        assert "Nothing is waiting" in client.get("/ideas")[1]
 
     def test_removing_a_candidate_takes_it_off_the_page(self, client, store):
         store.add_candidate("ADBE", "manual", "")
         assert client.post("/candidates/ADBE/remove", {})[0] == 303
+        assert client.location == "/ideas"
         assert store.list_candidates() == []
 
     def test_html_in_a_note_is_escaped_not_rendered(self, client, store):
         store.add_candidate("ADBE", "manual", "<script>alert(1)</script>")
-        body = client.get("/")[1]
+        body = client.get("/ideas")[1]
         assert "<script>alert(1)</script>" not in body
         assert "&lt;script&gt;" in body
 
@@ -911,8 +920,8 @@ class TestTheCandidateList:
 class TestFindingCandidatesFromThePage:
     """The scan the dashboard can start for itself, and what it leaves behind."""
 
-    def test_the_home_page_offers_a_scan_with_an_optional_theme(self, client):
-        body = client.get("/")[1]
+    def test_the_ideas_page_offers_a_scan_with_an_optional_theme(self, client):
+        body = client.get("/ideas")[1]
         assert 'action="/discover"' in body
         assert 'name=theme placeholder="theme, optional"' in body
         assert "<button>Find candidates</button>" in body
@@ -932,7 +941,7 @@ class TestFindingCandidatesFromThePage:
 
     def test_the_runs_table_names_a_scan_by_what_it_is_hunting(self, client, store):
         store.enqueue_discovery("UK consumer")
-        body = client.get("/")[1]
+        body = client.get("/runs")[1]
         assert "Find candidates: UK consumer" in body
         assert "class=bar" not in body
 
@@ -982,33 +991,43 @@ def folded(body, section_id, title):
 class TestEverySectionFolds:
     """On a phone every section is a tap to fold, and stays the way it was left."""
 
-    def test_the_home_page_opens_the_watchlist_and_folds_the_rest(self, client, store):
+    def test_the_home_page_is_the_watchlist_and_nothing_else(self, client, store):
         store.add_candidate("FLO", "manual", "a note")
-        failed = store.enqueue("ADBE")
-        store.finish(failed, "failed", exit_code=1)
         store.finish(store.enqueue("ACN"), "done")
         body = client.get("/")[1]
         assert folded(body, "analyze", "Analyze") is None and "name=ticker" in body
         assert folded(body, "analyzed", "Watchlist") is True
-        assert folded(body, "candidates", "Candidates") is False
-        assert folded(body, "runs", "Run history") is False
-        assert folded(body, "discover", "Find candidates") is False
+        for gone in ("candidates", "runs", "discover"):
+            assert folded(body, gone, "") is None
+        assert 'action="/discover"' not in body and "Run history" not in body
+
+    def test_the_ideas_page_opens_candidates_then_find_candidates(self, client, store):
+        store.add_candidate("FLO", "manual", "a note")
+        body = client.get("/ideas")[1]
+        assert "<h1>Ideas</h1>" in body
+        assert folded(body, "candidates", "Candidates") is True
+        assert folded(body, "discover", "Find candidates") is True
         assert "1 waiting" in body
+        assert body.index("<details id=candidates") < body.index("<details id=discover")
+
+    def test_the_runs_page_counts_the_runs_and_the_failures(self, client, store):
+        failed = store.enqueue("ADBE")
+        store.finish(failed, "failed", exit_code=1)
+        store.finish(store.enqueue("ACN"), "done")
+        body = client.get("/runs")[1]
+        assert "<h1>Runs</h1>" in body
         assert "2 runs · 1 failed" in body
 
     def test_a_full_page_of_runs_says_there_are_more(self, client, store):
         for n in range(51):
             store.finish(store.enqueue(f"T{n}"), "done")
-        assert "50+ runs" in client.get("/")[1]
-
-    def test_the_sections_come_in_the_order_they_are_read(self, client, store):
-        body = client.get("/")[1]
-        order = [body.index(f"<details id={s}") for s in ("analyzed", "candidates", "runs", "discover")]
-        assert order == sorted(order)
+        body = client.get("/runs")[1]
+        assert "50+ runs" in body
+        assert body.count('<tr><td class=nw><a href="/jobs/') == 50
 
     def test_the_run_history_has_no_separate_open_link(self, client, store):
         store.enqueue("ADBE")
-        assert ">open</a>" not in client.get("/")[1]
+        assert ">open</a>" not in client.get("/runs")[1]
 
     def test_an_analysis_page_folds_its_pipeline_and_its_questions(self, client, store, council_root):
         job_id = store.enqueue("ADBE")
@@ -1029,12 +1048,9 @@ class TestEverySectionFolds:
         assert folded(body, "result", "Result") is True
         assert folded(body, "added", "Added to candidates") is True
 
-    def test_the_metrics_page_folds_its_table(self, client):
-        assert folded(client.get("/metrics")[1], "metrics", "Runs") is True
-
     def test_every_page_remembers_what_was_folded_and_survives_a_browser_that_refuses(self, client, store):
         job_id = store.enqueue("ADBE")
-        for path in ("/", "/metrics", f"/jobs/{job_id}"):
+        for path in ("/", "/ideas", "/runs", f"/jobs/{job_id}"):
             body = client.get(path)[1]
             script = body[body.index("FOLD_KEY"):]
             assert "localStorage" in script and "try {" in script
@@ -1134,3 +1150,273 @@ class TestTheVerdictCard:
         job_id = store.enqueue("ADBE")
         store.mark_running(job_id, "sess-1")
         assert "<div class=card>" not in client.get(f"/jobs/{job_id}")[1]
+
+
+def nav_of(body):
+    return body[body.index("<nav>"):body.index("</nav>")]
+
+
+class TestTheThreeTabs:
+    """A phone gets three tabs: what to buy, what to run next, what has run."""
+
+    def test_the_nav_is_watchlist_ideas_runs(self, client):
+        nav = nav_of(client.get("/")[1])
+        assert re.findall(r'href="([^"]+)"', nav) == ["/", "/ideas", "/runs"]
+        assert ">Watchlist</a>" in nav and ">Ideas</a>" in nav and ">Runs</a>" in nav
+        assert "Metrics" not in nav and "Jobs" not in nav
+
+    @pytest.mark.parametrize("path, tab", [("/", "/"), ("/ideas", "/ideas"), ("/runs", "/runs")])
+    def test_each_page_marks_its_own_tab(self, client, path, tab):
+        nav = nav_of(client.get(path)[1])
+        assert re.findall(r'<a href="([^"]+)" aria-current=page>', nav) == [tab]
+
+    def test_a_job_page_counts_as_runs(self, client, store):
+        job_id = store.enqueue("ADBE")
+        nav = nav_of(client.get(f"/jobs/{job_id}")[1])
+        assert re.findall(r'<a href="([^"]+)" aria-current=page>', nav) == ["/runs"]
+
+    def test_the_current_tab_is_bold(self, client):
+        assert "nav a[aria-current] {" in client.get("/")[1]
+
+    def test_log_out_is_a_footer_not_a_tab(self, client, store):
+        job_id = store.enqueue("ADBE")
+        for path in ("/", "/ideas", "/runs", f"/jobs/{job_id}"):
+            body = client.get(path)[1]
+            assert "logout" not in nav_of(body)
+            footer = body[body.index("<footer>"):body.index("</footer>")]
+            assert '<form method="post" action="/logout"' in footer and "Log out" in footer
+
+    def test_the_login_page_has_neither(self, client):
+        body = client.get("/login")[1]
+        assert "<nav>" not in body and "<footer>" not in body
+
+
+class TestTheRunsPage:
+    """Every run on one table, with what it cost: the old metrics page folded in."""
+
+    @pytest.fixture
+    def measured(self, store):
+        job_id = store.enqueue("ADBE")
+        store.mark_running(job_id, "sess-1")
+        store.finish(job_id, "done")
+        store.save_metrics(job_id, {"wall_seconds": 1500, "cost_usd": 11.25, "num_turns": 288,
+                                    "verdict": "BUY",
+                                    "fallbacks": [{"key": "lynch"}, {"key": "sherlock"}]})
+        return job_id
+
+    def row_of(self, body, job_id):
+        start = body.index(f'<a href="/jobs/{job_id}">', body.index("<table"))
+        return body[body.rindex("<tr>", 0, start):body.index("</tr>", start)]
+
+    def test_the_columns_and_which_fold_on_a_phone(self, client, measured):
+        body = client.get("/runs")[1]
+        assert ("<tr><th>Ticker<th>State<th>Verdict<th class=nw>Wall<th>Cost"
+                "<th class=sm-hide>Turns<th class=sm-hide>Fallbacks</tr>") in body
+
+    def test_a_measured_run_shows_its_wall_cost_turns_and_fallbacks(self, client, measured):
+        row = self.row_of(client.get("/runs")[1], measured)
+        assert "<span class=d-buy>BUY</span>" in row
+        assert "<td class=nw>25m 00s</td>" in row
+        assert "<td class=nw>$11.25</td>" in row
+        assert "<td class=sm-hide>288</td>" in row
+        assert "<td class=sm-hide>2</td>" in row
+
+    def test_an_unmeasured_run_leaves_the_measures_blank(self, client, store):
+        job_id = store.enqueue("ACN")
+        row = self.row_of(client.get("/runs")[1], job_id)
+        assert "<td class=nw></td><td class=sm-hide></td><td class=sm-hide></td>" in row
+
+    def test_the_jsonl_export_is_linked_below_the_table(self, client, measured):
+        body = client.get("/runs")[1]
+        assert '<a href="/metrics.jsonl">metrics.jsonl</a>' in body
+        assert body.index("</table>") < body.index("/metrics.jsonl")
+
+    def test_an_idle_council_says_nothing_is_running(self, client, measured):
+        body = client.get("/runs")[1]
+        assert "<p class=muted>Nothing running.</p>" in body
+        assert "class=strip" not in body
+
+    def test_a_run_in_flight_is_on_the_strip_above_the_table(self, client, store, council_root):
+        job_id = store.enqueue("ADBE")
+        store.mark_running(job_id, "sess-1")
+        body = client.get("/runs")[1]
+        assert "Nothing running." not in body
+        assert body.index("<div class=strip>") < body.index("<table")
+        assert "running · Forensic search" in body
+
+
+class TestTheIdeasPage:
+    def test_an_error_is_shown_on_the_ideas_page(self, client):
+        body = client.get("/ideas?error=bad+ticker")[1]
+        assert "<p class=err>bad ticker</p>" in body
+
+    def test_a_ticker_box_error_still_comes_back_home(self, client):
+        client.post("/jobs", {"ticker": "not a ticker"})
+        assert client.location.startswith("/?error=")
+
+
+BEST_CORPUS = (
+    "**Last updated:** 2026-12-04\n\n"
+    "| Ticker | Held | Decision | Δ vs Prior | Buy Zone | Price @ Analysis | Conv. | Council Vote | Date | Runs | Stale |\n"
+    "|---|---|---|---|---|---|---|---|---|---|---|\n"
+    "| [HD](HD.md) |  | **WAIT** | NEW | $100–$120 | $110 | High | 12 WAIT | 2026-11-01 | 1 |  |\n"
+    "| [KO](KO.md) |  | **BUY** | NEW | $100–$120 | $110 | High | 12 BUY | 2026-11-02 | 1 |  |\n"
+    "| [AAPL](AAPL.md) |  | **WAIT** | NEW | $100–$120 | $95 | High | 12 WAIT | 2026-11-03 | 1 |  |\n"
+    "| [PEP](PEP.md) |  | **BUY** | NEW | $100–$120 | $125 | Moderate | 12 BUY | 2026-11-04 | 1 |  |\n"
+    "| [V](V.md) |  | **BUY** | NEW | $100–$120 | $138 | High | 12 BUY | 2026-11-05 | 1 |  |\n"
+    "| [MA](MA.md) |  | **STRONG BUY** | NEW | $100–$120 | $180 | High | 12 BUY | 2026-11-06 | 1 |  |\n"
+    "| [FLO](FLO.md) |  | **BUY** | NEW | — | $10 | High | 12 BUY | 2026-11-07 | 1 |  |\n"
+    "| [CRWV](CRWV.md) |  | **PASS** | NEW | $100–$120 | $110 | High | 12 PASS | 2026-11-08 | 1 |  |\n"
+    "| [NU](NU.md) |  | **PASS/SELL** | NEW | $100–$120 | $110 | High | 12 PASS | 2026-11-09 | 1 |  |\n")
+
+
+class TestTheBestRanking:
+    """Best: what can be bought now first, then the strongest verdict, then conviction.
+
+    Zone $100–$120 throughout: KO in it, PEP +4%, AAPL below, HD in it,
+    V +15%, MA +50%, FLO no zone; CRWV and NU say no from inside the zone."""
+
+    @pytest.fixture
+    def ranked(self, client, tmp_path):
+        index = tmp_path / "CORPUS_INDEX.md"
+        index.write_text(BEST_CORPUS, encoding="utf-8")
+        client.config["corpus_index"] = str(index)
+        return client
+
+    def test_best_is_the_default_and_its_order(self, ranked):
+        body = ranked.get("/")[1]
+        order = report_order(body, "KO", "PEP", "AAPL", "HD", "V", "MA", "FLO", "CRWV", "NU")
+        assert order == sorted(order)
+
+    def test_within_buyable_now_verdict_then_conviction(self, ranked):
+        ko, pep, hd = report_order(ranked.get("/")[1], "KO", "PEP", "HD")
+        assert ko < pep < hd               # BUY High, BUY Moderate, WAIT High
+
+    def test_anything_buyable_now_beats_a_buy_fifteen_percent_above(self, ranked):
+        hd, v = report_order(ranked.get("/")[1], "HD", "V")
+        assert hd < v
+
+    def test_close_beats_far_even_against_a_strong_buy(self, ranked):
+        v, ma, flo = report_order(ranked.get("/")[1], "V", "MA", "FLO")
+        assert v < ma < flo
+
+    def test_a_no_goes_last_even_in_its_zone(self, ranked):
+        body = ranked.get("/")[1]
+        flo, crwv, nu = report_order(body, "FLO", "CRWV", "NU")
+        assert flo < crwv and flo < nu
+        assert body.count('<span class="dist far">in zone</span>') == 2
+
+    def test_a_live_price_moves_a_row_between_bands(self, ranked):
+        cache_prices({"V": 115.0})
+        v, pep = report_order(ranked.get("/")[1], "V", "PEP")
+        assert v < pep                     # V now in zone, BUY High
+
+    def test_best_says_how_it_ranks(self, ranked):
+        body = ranked.get("/")[1]
+        assert ("<p class=muted>Best: fresh verdicts first, then buyable now (in zone or ≤10% above), "
+                "then verdict, then conviction.</p>") in body
+        assert "Best: buyable now" not in ranked.get("/?view=closest")[1]
+
+    def test_best_is_the_first_chip_and_closest_the_second(self, ranked):
+        body = ranked.get("/")[1]
+        chips = body[body.index("<p class=chips>"):body.index("</p>", body.index("<p class=chips>"))]
+        assert chips.index("<span class=on>Best</span>") < chips.index('href="/?view=closest#analyzed">Closest<')
+        assert chips.index("Closest") < chips.index("In zone")
+
+    def test_closest_keeps_its_own_order(self, ranked):
+        body = ranked.get("/?view=closest")[1]
+        assert "<span class=on>Closest</span>" in body
+        order = report_order(body, "HD", "KO", "AAPL", "PEP", "V", "MA", "FLO", "CRWV", "NU")
+        assert order == sorted(order)
+
+    def test_in_zone_counts_neither_no_and_orders_by_best(self, ranked):
+        assert "In zone (2)" in ranked.get("/")[1]
+        body = ranked.get("/?view=inzone")[1]
+        assert "investor-reports/NU.html" not in body and "investor-reports/CRWV.html" not in body
+        ko, hd = report_order(body, "KO", "HD")
+        assert ko < hd
+
+    def test_a_decision_view_orders_by_best(self, ranked):
+        body = ranked.get("/?view=WAIT")[1]
+        aapl, hd = report_order(body, "AAPL", "HD")
+        assert aapl < hd                   # both band 0 WAIT High: further below first
+
+
+STALE_CORPUS = (
+    "**Last updated:** 2026-12-04\n\n"
+    "| Ticker | Held | Decision | Δ vs Prior | Buy Zone | Price @ Analysis | Conv. | Council Vote | Date | Runs | Stale |\n"
+    "|---|---|---|---|---|---|---|---|---|---|---|\n"
+    "| [OLDW](OLDW.md) |  | **WAIT** | NEW | $100–$120 | $110 | High | 12 WAIT | 2026-06-20 | 1 | ⚠️ |\n"
+    "| [OLD](OLD.md) |  | **BUY** | NEW | $100–$120 | $110 | High | 12 BUY | 2026-06-21 | 1 | ⚠️ |\n"
+    "| [WT](WT.md) |  | **WAIT** | NEW | $100–$120 | $138 | Moderate | 12 WAIT | 2026-11-20 | 1 |  |\n"
+    "| [OLDP](OLDP.md) |  | **PASS** | NEW | $100–$120 | $110 | High | 12 PASS | 2026-06-21 | 1 | ⚠️ |\n"
+    "| [OLDF](OLDF.md) |  | **BUY** | NEW | $100–$120 | $168 | High | 12 BUY | 2026-06-21 | 1 | ⚠️ |\n")
+
+
+def days_since(day):
+    import datetime
+    return (datetime.date.today() - datetime.date.fromisoformat(day)).days
+
+
+class TestStaleVerdicts:
+    """An old verdict never tops the list; an old verdict at a good price asks for a re-run."""
+
+    @pytest.fixture
+    def aged(self, client, tmp_path):
+        index = tmp_path / "CORPUS_INDEX.md"
+        index.write_text(STALE_CORPUS, encoding="utf-8")
+        client.config["corpus_index"] = str(index)
+        return client
+
+    def box(self, body):
+        start = body.index("<details id=refresh")
+        return body[start:body.index("</details>", start)]
+
+    def watchlist(self, body):
+        return body[body.index("<details id=analyzed"):]
+
+    def test_a_fresh_wait_fifteen_percent_above_ranks_above_a_stale_buy_in_zone(self, aged):
+        wt, old = report_order(self.watchlist(aged.get("/")[1]), "WT", "OLD")
+        assert wt < old
+
+    def test_a_no_is_still_last_after_the_stale_rows(self, aged):
+        old, oldf, oldp = report_order(self.watchlist(aged.get("/")[1]), "OLD", "OLDF", "OLDP")
+        assert old < oldp and oldf < oldp
+
+    def test_the_box_sits_open_between_the_strip_and_the_watchlist(self, aged, store):
+        store.enqueue("ADBE")
+        body = aged.get("/")[1]
+        assert folded(body, "refresh", "Worth a fresh look") is True
+        assert "old verdicts at a good price" in body
+        assert body.index("<div class=strip>") < body.index("<details id=refresh") \
+            < body.index("<details id=analyzed")
+
+    def test_the_box_lists_old_buys_and_waits_buyable_now_best_first(self, aged):
+        box = self.box(aged.get("/")[1])
+        old, oldw = report_order(box, "OLD", "OLDW")
+        assert old < oldw
+        assert "<span class=d-buy>BUY</span>" in box and "High" in box
+        assert '<span class="dist in">in zone</span>' in box
+        assert f"2026-06-21 · {days_since('2026-06-21')} days old" in box
+        assert '<input type=hidden name=ticker value="OLD"><button>Re-run</button>' in box
+
+    def test_the_box_leaves_out_a_no_and_one_too_far_above_and_fresh_rows(self, aged):
+        box = self.box(aged.get("/")[1])
+        for ticker in ("OLDP", "OLDF", "WT"):
+            assert f"investor-reports/{ticker}.html" not in box
+
+    def test_the_box_holds_at_most_five(self, client, tmp_path):
+        rows = "".join(
+            f"| [S{n}](S{n}.md) |  | **BUY** | NEW | $100–$120 | $110 | High | 12 BUY | 2026-06-21 | 1 | ⚠️ |\n"
+            for n in range(7))
+        index = tmp_path / "CORPUS_INDEX.md"
+        index.write_text(STALE_CORPUS.split("| [OLDW]")[0] + rows, encoding="utf-8")
+        client.config["corpus_index"] = str(index)
+        assert self.box(client.get("/")[1]).count("<div class=wl>") == 5
+
+    def test_nothing_old_and_well_priced_means_no_box(self, client, tmp_path):
+        index = tmp_path / "CORPUS_INDEX.md"
+        index.write_text(BEST_CORPUS, encoding="utf-8")
+        client.config["corpus_index"] = str(index)
+        body = client.get("/")[1]
+        assert folded(body, "refresh", "") is None and "Worth a fresh look" not in body

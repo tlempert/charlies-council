@@ -116,6 +116,17 @@ def distance(row, live_price):
     return {"price": price, "live": live, "state": state, "pct": pct}
 
 
+def conviction_rank(text):
+    """Conviction as an order, high first: "Moderate-to-High" sits between the two,
+    and anything that is not a conviction ("Too", "—") goes last."""
+    text = (text or "").lower()
+    if "high" in text:
+        return 1 if "moderate" in text else 0
+    if "moderate" in text:
+        return 2
+    return 3 if "low" in text else 4
+
+
 def _read(path):
     try:
         return Path(path).read_text(encoding="utf-8", errors="replace")

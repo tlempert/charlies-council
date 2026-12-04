@@ -523,9 +523,27 @@ class TestSeveralBadNotesAcrossTickers:
         row = {l.split("]")[0][3:]: [c.strip() for c in l.strip("|").split("|")]
                for l in lines if l.startswith("| [")}
         assert set(row) == {"AAA", "BBB", "CCC", "DDD", "GOOD"}
+        assert row["CCC"][UPDATED] == ""
         for ticker in ("AAA", "BBB", "CCC", "DDD"):
             assert row[ticker][DECISION] == "**WAIT**" and row[ticker][ZONE] == "$162–$215"
         for ticker in ("AAA", "BBB", "DDD"):
             assert row[ticker][UPDATED] == ""
         assert row["GOOD"][DECISION] == "**BUY**" and row["GOOD"][UPDATED] == "2026-12-04 revised"
         assert "BBB_Update_2026-09-31.md" in capsys.readouterr().err
+
+
+class TestAVerdictUpdateWithoutAVerdictIsUnreadable:
+    @pytest.mark.parametrize("update", [
+        _update(outcome="revised", decision=None),
+        _update(outcome="holds", buy_zone=""),
+        _update(outcome="holds", decision="  "),
+    ])
+    def test_the_ticker_stays_stale_with_its_analysis_values(
+            self, tmp_path, monkeypatch, capsys, update):
+        cells = _index_row(tmp_path, monkeypatch, {
+            "DELL_Analysis_2026-08-01.md": _analysis("WAIT"),
+            "DELL_Update_2026-12-04.md": update,
+        })
+        assert cells[DECISION] == "**WAIT**" and cells[ZONE] == "$162–$215"
+        assert cells[UPDATED] == "" and cells[STALE] == "⚠️"
+        assert "DELL_Update_2026-12-04.md" in capsys.readouterr().err

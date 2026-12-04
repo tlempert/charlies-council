@@ -270,6 +270,9 @@ def parse_update(text: str, file_date: str | None = None) -> dict | None:
     for key in ('decision', 'buy_zone', 'price'):
         if not isinstance(block.get(key), (str, type(None))):
             return None
+    if block['outcome'] in _VERDICT_OUTCOMES and not all(
+            (block.get(k) or '').strip() for k in ('decision', 'buy_zone')):
+        return None          # a verdict update without a verdict would freshen an old one
     date = block.get('update_date')
     if date is not None:
         if not isinstance(date, str) or not _ISO_DATE.match(date):
@@ -292,7 +295,11 @@ def _read_update(date: str, fname: str) -> dict | None:
         datetime.strptime(date, '%Y-%m-%d')
         with open(os.path.join(REPORTS_DIR, fname), encoding='utf-8') as f:
             block = parse_update(f.read(), date)
-        return {**block, 'update_date': date} if block else None
+        if not block:
+            print(f"WARN: skipping update note {fname}: no usable update_verdict block",
+                  file=sys.stderr)
+            return None
+        return {**block, 'update_date': date}
     except Exception as exc:
         print(f"WARN: skipping update note {fname}: {exc!r}", file=sys.stderr)
         return None

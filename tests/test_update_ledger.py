@@ -63,10 +63,57 @@ def test_buy_above_ceiling_becomes_wait_with_no_position():
     assert ul.geometry_verdict("HOLD", 230, 215, 3)[0] == "HOLD"
 
 
-@pytest.mark.parametrize("old", ["PASS", "SELL", "TOO UNCERTAIN", "STRONG BUY"])
-def test_thesis_verdicts_never_move(old):
-    verdict, _, reason = ul.geometry_verdict(old, 100, 215, 3)
-    assert verdict == old and reason is not None
+@pytest.mark.parametrize("old", ["PASS", "SELL", "TOO UNCERTAIN"])
+def test_thesis_verdicts_keep_their_word_and_position_without_escalating(old):
+    for price in (100, 300):
+        assert ul.geometry_verdict(old, price, 215, 3, old_position=0) == (old, 0, None)
+    out = ul.decide({**DELL, "verdict": old}, 15.19, 316.0, facts())
+    assert out["outcome"] == "holds" and out["decision"] == old
+
+
+def test_strong_buy_holds_inside_the_zone_and_escalates_above_the_ceiling():
+    assert ul.geometry_verdict("STRONG BUY", 150, 215, 3, old_position=5) == ("STRONG BUY", 5, None)
+    verdict, _, reason = ul.geometry_verdict("STRONG BUY", 230, 215, 3, old_position=5)
+    assert verdict == "STRONG BUY" and reason
+
+
+def test_geometry_never_moves_a_verdict_into_a_thesis_verdict():
+    for old in ("BUY", "WAIT", "HOLD"):
+        for price in (100, 300):
+            assert ul.geometry_verdict(old, price, 215, 3)[0] in ("BUY", "WAIT", "HOLD")
+
+
+def test_buy_staying_buy_keeps_position_and_needs_no_cap():
+    assert ul.geometry_verdict("BUY", 200, 215, None, old_position=2) == ("BUY", 2, None)
+    assert ul.geometry_verdict("BUY", 200, 215, None) == ("BUY", None, None)
+    old = {**DELL, "verdict": "BUY", "position_pct": 2, "sizing_basis": {}}
+    out = ul.decide(old, 15.19, 200.0, facts())
+    assert out["outcome"] == "holds" and out["ledger"]["position_pct"] == 2
+
+
+def test_wait_flipping_to_buy_takes_the_cap_not_the_old_position():
+    assert ul.geometry_verdict("WAIT", 200, 215, 3, old_position=0) == ("BUY", 3, None)
+
+
+def test_hurdle_falls_back_to_discount_rate():
+    led = {k: v for k, v in DELL.items() if not k.startswith("hurdle")}
+    led["discount_rate"] = 0.10
+    assert ul.decide(led, 15.19, 316.0, facts(cost_of_equity=0.11))["outcome"] == "rerun"
+    assert ul.decide(led, 15.19, 316.0, facts(cost_of_equity=0.1049))["outcome"] != "rerun"
+
+
+def test_remark_drops_required_growth_block():
+    assert "required_growth" not in ul.remark({**DELL, "required_growth": {"rows": []}}, 16.0, 300.0)
+
+
+def test_negative_residual_move_escalates():
+    out = ul.decide(DELL, 15.19, 316.0, facts(residual_move=-0.40, unexplained_share=0.9))
+    assert out["outcome"] == "rerun" and "unexplained" in " ".join(out["reasons"])
+
+
+def test_zone_ordering_violation_escalates():
+    out = ul.decide({**DELL, "central_value": 200.0}, 15.19, 316.0, facts())
+    assert out["outcome"] == "rerun" and "floor" in " ".join(out["reasons"])
 
 
 TRIGGERS = [

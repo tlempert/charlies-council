@@ -26,7 +26,6 @@ RESIDUAL_MOVE = 0.15        # price move left unexplained by the model...
 UNEXPLAINED_SHARE = 0.5     # ...when more than half of it is unexplained
 CROSSCHECK_EPS_GAP = 0.05   # independent owner EPS differs by more than 5%
 
-THESIS_VERDICTS = ("PASS", "SELL", "TOO UNCERTAIN", "STRONG BUY")   # an update never enters or leaves these
 ZONE_KEYS = ("floor", "ceiling", "central_value")
 
 
@@ -38,6 +37,7 @@ def remark(ledger, owner_eps_new, price_new):
         _scale(new, ratio)
         for zone in (new.get("zones") or {}).values():
             _scale(zone, ratio)
+    new.pop("required_growth", None)   # reflects the old price
     new["owner_eps"] = owner_eps_new
     new["price"] = price_new
     return new
@@ -49,21 +49,29 @@ def _scale(d, ratio):
             d[k] = round(d[k] * ratio, 2)
 
 
-def geometry_verdict(old_verdict, price, ceiling, cap_pct):
-    """(verdict, position_pct, escalation_reason) from where the price sits against the ceiling."""
-    if old_verdict in THESIS_VERDICTS:
-        return old_verdict, None, f"{old_verdict} is a thesis verdict; only a full council moves it"
+def geometry_verdict(old_verdict, price, ceiling, cap_pct, old_position=None):
+    """(verdict, position_pct, escalation_reason) from where the price sits against the ceiling.
+
+    Geometry only moves a verdict between BUY, WAIT and HOLD. PASS, SELL and TOO
+    UNCERTAIN keep their word; STRONG BUY keeps it only while the price is in the zone."""
+    if old_verdict in ("PASS", "SELL", "TOO UNCERTAIN"):
+        return old_verdict, old_position, None
+    if old_verdict == "STRONG BUY":
+        reason = None if price <= ceiling else "price is above the ceiling of a STRONG BUY; only a full council re-rates it"
+        return old_verdict, old_position, reason
     if old_verdict not in ("BUY", "WAIT", "HOLD"):
-        return old_verdict, None, f"unrecognised verdict {old_verdict!r}"
+        return old_verdict, old_position, f"unrecognised verdict {old_verdict!r}"
     if price > ceiling:
-        return ("HOLD", None, None) if old_verdict == "HOLD" else ("WAIT", 0, None)
+        return ("HOLD", old_position, None) if old_verdict == "HOLD" else ("WAIT", 0, None)
+    if old_verdict == "BUY":
+        return "BUY", old_position, None
     if cap_pct is None:
-        return old_verdict, None, "price is inside the zone but the ledger has no sizing cap to size a BUY"
+        return old_verdict, old_position, "price is inside the zone but the ledger has no sizing cap to size a BUY"
     return "BUY", cap_pct, None
 
 
 def _hurdle(ledger):
-    return ledger.get("hurdle_high") or ledger.get("hurdle_low")
+    return ledger.get("hurdle_high") or ledger.get("hurdle_low") or ledger.get("discount_rate")
 
 
 def escalations(old, new, facts):
@@ -77,14 +85,21 @@ def escalations(old, new, facts):
     move = new_eps / old_eps - 1
     if round(abs(move), 6) > EPS_MOVE:
         reasons.append(f"owner EPS moved {move:+.0%}")
-    if facts.get("residual_move", 0) > RESIDUAL_MOVE and facts.get("unexplained_share", 0) > UNEXPLAINED_SHARE:
-        reasons.append(f"residual move {facts['residual_move']:.0%} is {facts['unexplained_share']:.0%} unexplained")
+    if abs(facts.get("residual_move", 0)) > RESIDUAL_MOVE and facts.get("unexplained_share", 0) > UNEXPLAINED_SHARE:
+        reasons.append(f"residual move {facts['residual_move']:+.0%} is {facts['unexplained_share']:.0%} unexplained")
     reasons += list(facts.get("flags") or [])
     cc = facts.get("crosscheck") or {}
     if cc.get("rung") is not None and cc.get("owner_eps") and round(abs(cc["owner_eps"] / new_eps - 1), 6) > CROSSCHECK_EPS_GAP:
         reasons.append(f"crosscheck owner EPS {cc['owner_eps']} differs from {new_eps} by more than {CROSSCHECK_EPS_GAP:.0%}")
     reasons += list(facts.get("pregate_fails") or [])
     return reasons
+
+
+def _zone_order(ledger):
+    f, c, v = (ledger.get(k) for k in ZONE_KEYS)
+    if None in (f, c, v) or f <= c <= v:
+        return []
+    return [f"re-marked zone is out of order: floor {f}, ceiling {c}, central value {v}"]
 
 
 def _num(v):
@@ -98,7 +113,7 @@ def _zone(ledger):
 
 def decide(old_ledger, owner_eps_new, price_new, facts):
     new = remark(old_ledger, owner_eps_new, price_new)
-    reasons = escalations(old_ledger, new, facts)
+    reasons = escalations(old_ledger, new, facts) + _zone_order(new)
     old_verdict = old_ledger.get("verdict")
     out = {"outcome": None, "decision": None, "buy_zone": None, "price": price_new, "prior_decision": old_verdict,
            "prior_buy_zone": _zone(old_ledger), "reasons": reasons, "ledger": new}
@@ -106,7 +121,7 @@ def decide(old_ledger, owner_eps_new, price_new, facts):
         out["outcome"] = "rerun"
         return out
     cap = (old_ledger.get("sizing_basis") or {}).get("cap_pct")
-    verdict, position, reason = geometry_verdict(old_verdict, price_new, new["ceiling"], cap)
+    verdict, position, reason = geometry_verdict(old_verdict, price_new, new["ceiling"], cap, old_ledger.get("position_pct"))
     if reason:
         out.update(outcome="rerun", reasons=[reason])
         return out

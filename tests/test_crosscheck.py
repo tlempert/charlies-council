@@ -159,3 +159,12 @@ def test_parse_needs_a_real_number_for_owner_eps(eps):
 
 def test_parse_accepts_a_negative_owner_eps():
     assert crosscheck.parse(json.dumps(dict(GOOD, owner_eps=-2.0)))["owner_eps"] == -2.0
+
+
+def test_prompt_states_the_decision_rules_the_consumer_uses(env):
+    _, d, _ = env
+    text = crosscheck.prompt(str(d))
+    assert "within 5%" in text and "more than 5%" in text
+    assert "Price moves alone never make \"revised\"" in text
+    assert "required-growth" in text and "moves only with owner_eps" in text
+    assert "guidance cut" in text and "restatement" in text

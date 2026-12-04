@@ -37,8 +37,15 @@ You have not seen the updater's draft and must not guess at it.
 
 Answer with exactly one JSON object and nothing after it:
 {"owner_eps": number, "owner_eps_arithmetic": string, "outcome": "holds"|"revised"|"rerun", "reasons": [string]}
-Use "rerun" when the thesis itself is in question, "revised" when the thesis stands but the numbers moved, \
-"holds" when nothing material changed."""
+Choose the outcome by these exact definitions:
+- "holds": re-derive owner_eps from the fresh [SEC]/[COMPANY] facts, scale the old zone by new owner_eps \
+/ old owner_eps, and the verdict word is unchanged while the ceiling moved within 5%.
+- "revised": the scaled ceiling moved more than 5%, or the price crossed the ceiling so the verdict word \
+changes by the ceiling rule (BUY at or below the ceiling, WAIT or HOLD above it).
+- "rerun": the thesis itself is in question: a top risk the council named has happened, a CEO or CFO change, \
+a deal larger than 25% of market cap, a guidance cut, a restatement, or a fact that contradicts a JUDGMENT input.
+Price moves alone never make "revised", and neither do price-dependent figures such as yields or \
+required-growth tables. The zone moves only with owner_eps."""
 
 
 def prompt(d):

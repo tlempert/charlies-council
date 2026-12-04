@@ -15,7 +15,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import corpus, progress, runner, store as store_mod
+from . import corpus, prices, progress, runner, store as store_mod
 
 DEFAULT_PORT = 8787
 COOKIE_NAME = "council"
@@ -182,10 +182,45 @@ td.queued, a.queued, td.cancelled, a.cancelled, td.skipped, td.inferred { opacit
                 border-radius: 50%; background: #2e9e5b; margin-right: .4em;
                 vertical-align: .12em; }
 td.stale { opacity: .5; }
-.chips { display: flex; flex-wrap: wrap; gap: .4rem; margin: .6rem 0; font-size: .8rem; }
-.chips a, .chips span { padding: .15rem .55rem; border-radius: 1rem; text-decoration: none;
-                        border: 1px solid rgba(128,128,128,.3); opacity: .7; }
+.chips { display: flex; flex-wrap: wrap; gap: .4rem; margin: .6rem 0; font-size: .85rem; }
+.chips a, .chips span { display: inline-flex; align-items: center; min-height: 44px;
+                        padding: 0 .8rem; border-radius: 1.4rem; text-decoration: none;
+                        border: 1px solid rgba(128,128,128,.3); opacity: .75; }
 .chips span.on { background: rgba(128,128,128,.18); border-color: transparent; opacity: 1; }
+.strip { margin: .25rem 0 1rem; font-size: .9rem; }
+.strip p { margin: .2rem 0; }
+.grow { flex: 1; min-width: 0; }
+.wl { padding: .6rem 0; border-bottom: 1px solid rgba(128,128,128,.25); }
+.wl .l1, .wl .l2 { display: flex; align-items: center; gap: .5rem; }
+.wl .l2 { font-size: .78rem; margin-top: .15rem; }
+.wl .l2 .grow { opacity: .6; }
+.dist { white-space: nowrap; font-size: .8rem; font-variant-numeric: tabular-nums;
+        padding: .1rem .55rem; border-radius: 1rem; }
+.dist.in { background: rgba(46,158,91,.16); color: #2e9e5b; font-weight: 600; }
+.dist.below { color: #1f7a45; font-weight: 700; }
+.dist.near { color: #2e9e5b; }
+.dist.mid { color: #b8860b; }
+.dist.far { opacity: .5; }
+.vote { display: inline-flex; gap: 1px; flex: none; }
+.vote i { width: .35rem; height: .7rem; border-radius: 1px; }
+.v-buy { background: #2e9e5b; }
+.v-wait { background: #b8860b; }
+.v-hold { background: #6b7f99; }
+.v-pass { background: #d9776b; }
+.v-sell { background: #c0392b; }
+.card { border: 1px solid rgba(128,128,128,.3); border-radius: .6rem; padding: .9rem 1rem;
+        margin: .6rem 0 1rem; }
+.card p { margin: 0; }
+.card .big { font-size: 1.6rem; font-weight: 700; }
+.card .big .muted { font-weight: 400; }
+.card .cells { display: grid; grid-template-columns: repeat(3, 1fr); gap: .5rem; margin: .8rem 0;
+               font-variant-numeric: tabular-nums; }
+.card small { display: block; font-size: .7rem; opacity: .6; }
+.card .tally { font-size: .85rem; display: flex; align-items: center; gap: .5rem; }
+.actions { display: flex; gap: .5rem; margin-top: .9rem !important; }
+.btn { flex: 1; display: inline-flex; align-items: center; justify-content: center; min-height: 44px;
+       border-radius: .4rem; border: 1px solid rgba(128,128,128,.45); text-decoration: none;
+       font-weight: 600; }
 @media (prefers-color-scheme: dark) {
   .d-buy, td.done, a.done { color: #5ad08a; }
   .d-strong { color: #7ee2a4; }
@@ -200,6 +235,15 @@ td.stale { opacity: .5; }
   .ok, .experts span.ok { color: #5ad08a; }
   .fail, .experts span.failed { color: #ef6a5c; }
   .running, td.started, td.partial { color: #e0b341; }
+  .dist.in { background: rgba(90,208,138,.16); color: #5ad08a; }
+  .dist.below { color: #7ee2a4; }
+  .dist.near { color: #5ad08a; }
+  .dist.mid { color: #e0b341; }
+  .v-buy { background: #5ad08a; }
+  .v-wait { background: #e0b341; }
+  .v-hold { background: #9fb0c7; }
+  .v-pass { background: #f0968b; }
+  .v-sell { background: #ef6a5c; }
 }
 .scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 @media (max-width: 520px) {
@@ -210,6 +254,9 @@ td.stale { opacity: .5; }
   ol.track { flex-wrap: wrap; }
   ol.track li { flex: 0 0 20%; }
   .experts { grid-template-columns: repeat(3, 1fr); }
+  td.note { max-width: 0; width: 100%; white-space: nowrap; overflow: hidden;
+            text-overflow: ellipsis; }
+  .card .cells { font-size: .85rem; }
 }
 """
 
@@ -219,17 +266,21 @@ NAV = ('<nav><a href="/">Jobs</a><a href="/metrics">Metrics</a>'
        '</form></nav>')
 
 
-# Every section folds; the browser remembers how each was left, across pages and reloads.
+# Every section folds; the browser remembers how the reader left each, across pages and
+# reloads. Only a tap is remembered: `toggle` also fires for a <details open> as it is
+# parsed, which would record every server default as a choice.
 FOLD_JS = """
 <script>
-var FOLD_KEY = 'fold:';
+var FOLD_KEY = 'fold2:';
 document.querySelectorAll('details[id]').forEach(function (d) {
   try {
     var saved = localStorage.getItem(FOLD_KEY + d.id);
     if (saved !== null) d.open = saved === '1';
   } catch (e) {}
-  d.addEventListener('toggle', function () {
-    try { localStorage.setItem(FOLD_KEY + d.id, d.open ? '1' : '0'); } catch (e) {}
+  var summary = d.querySelector(':scope > summary');
+  if (summary) summary.addEventListener('click', function () {
+    // A tap lands before the section flips, so what it becomes is the opposite of now.
+    try { localStorage.setItem(FOLD_KEY + d.id, d.open ? '0' : '1'); } catch (e) {}
   });
 });
 </script>
@@ -303,21 +354,47 @@ DISCOVER_FORM = ('<form class=row method="post" action="/discover">'
 _BAR_CLASS = {"done": "done", "failed": "failed", "started": "running", "partial": "running"}
 
 
+ANALYZE_FORM = ('<form class=row method="post" action="/jobs">'
+                '<input type=text name=ticker placeholder="TICKER" autocapitalize=characters '
+                'autocorrect=off spellcheck=false><button>Analyze</button></form>')
+
+
 def index_page(store, corpus_path, message="", params=None):
+    """What the phone is opened for: what is running, then what is worth buying."""
     note = f"<p class=err>{e(message)}</p>" if message else ""
-    rows = "".join(_run_row(store, job) for job in store.list_jobs(50))
-    table = ("<div class=scroll><table><tr><th>Ticker<th>State<th>Step / verdict<th class=nw>Elapsed<th></tr>"
+    jobs = store.list_jobs(50)
+    rows = "".join(_run_row(store, job) for job in jobs)
+    table = ("<div class=scroll><table><tr><th>Ticker<th>State<th>Step / verdict<th class=nw>Elapsed</tr>"
              + rows + "</table></div>") if rows else "<p class=muted>Nothing has run yet.</p>"
+    failed = sum(1 for job in jobs if job["state"] == "failed")
+    candidates = store.list_candidates()
     return page("Silicon Council",
-                "<h1>Silicon Council</h1>" + note +
-                section("analyze", "Analyze",
-                        '<form class=row method="post" action="/jobs">'
-                        '<input type=text name=ticker placeholder="TICKER" autocapitalize=characters '
-                        'autocorrect=off spellcheck=false><button>Analyze</button></form>') +
-                section("runs", "Runs", table) +
-                section("candidates", "Candidates", candidates_section(store)) +
-                section("discover", "Find candidates", DISCOVER_FORM) +
-                analyzed_section(corpus_path, params) + KEEP_SCROLL_JS)
+                "<h1>Silicon Council</h1>" + note + ANALYZE_FORM + _running_strip(jobs) +
+                watchlist_section(corpus_path, params) +
+                section("candidates", "Candidates", candidates_section(candidates), opened=False,
+                        note=f"{len(candidates)} waiting") +
+                section("runs", "Run history", table, opened=False,
+                        note=f"{len(jobs)}{'+' if len(jobs) == 50 else ''} runs · {failed} failed") +
+                section("discover", "Find candidates", DISCOVER_FORM, opened=False) + KEEP_SCROLL_JS)
+
+
+def _running_strip(jobs):
+    """One line per run in flight; nothing at all when the council is idle."""
+    lines = []
+    for job in jobs:
+        if job["state"] not in ("running", "queued"):
+            continue
+        label = f"Find candidates: {job['ticker']}" if job["kind"] == "discover" else job["ticker"]
+        if job["state"] == "queued":
+            status = "<span class=muted>queued</span>"
+        elif job["kind"] == "discover":
+            status = f"running <span class=muted>{_ago(elapsed_of(job))}</span>"
+        else:
+            bar, step = _live_bar(job["ticker"])
+            on = f" · {e(_STEP_LABELS.get(step, step))}" if step else ""
+            status = f"{bar}running{on} <span class=muted>{_ago(elapsed_of(job))}</span>"
+        lines.append(f'<p><a href="/jobs/{e(job["id"])}"><b>{e(label)}</b></a> {status}</p>')
+    return f"<div class=strip>{''.join(lines)}</div>" if lines else ""
 
 
 def _run_row(store, job):
@@ -327,12 +404,22 @@ def _run_row(store, job):
     cell = "" if discover else " class=nw"
     return (f"<tr><td{cell}><a href=\"/jobs/{e(job['id'])}\"><b>{e(label)}</b></a></td>"
             f"<td class={e(job['state'])}>{e(job['state'])}</td><td>{_run_progress(store, job)}</td>"
-            f"<td class=nw>{_ago(elapsed_of(job))}</td>"
-            f"<td class=nw><a href=\"/jobs/{e(job['id'])}\">open</a></td></tr>")
+            f"<td class=nw>{_ago(elapsed_of(job))}</td></tr>")
+
+
+_STEP_LABELS = dict(progress.STEPS)
+
+
+def _live_bar(ticker):
+    """The eleven segments of a run in flight, and the step it is on."""
+    manifest = progress.read_manifest(ticker)
+    segments = "".join(f"<i class={_BAR_CLASS.get(s['status'], 'pending')}></i>"
+                       for s in progress.steps(manifest))
+    return f"<span class=bar>{segments}</span>", progress.current_step(manifest)
 
 
 def _run_progress(store, job):
-    """A live analysis shows its ten segments; a finished one shows its verdict."""
+    """A live analysis shows its eleven segments; a finished one shows its verdict."""
     if job["kind"] == "discover":
         return ""
     if job["state"] not in ("running", "queued"):
@@ -340,23 +427,21 @@ def _run_progress(store, job):
         if job["state"] == "done" and stopped:
             return f"stopped at {e(stopped)}"
         return verdict((store.get_metrics(job["id"]) or {}).get("verdict"))
-    manifest = progress.read_manifest(job["ticker"])
-    segments = "".join(f"<i class={_BAR_CLASS.get(s['status'], 'pending')}></i>"
-                       for s in progress.steps(manifest))
-    return f"<span class=bar>{segments}</span>{e(progress.current_step(manifest) or '')}"
+    bar, step = _live_bar(job["ticker"])
+    return bar + e(_STEP_LABELS.get(step, step or ""))
 
 
-def candidates_section(store):
+def candidates_section(candidates):
     """Names waiting for a run: what proposed them, why, and how their run is going."""
     rows = []
-    for c in store.list_candidates():
+    for c in candidates:
         state = c["job_state"] or ""
         if state and c["job_id"]:
             state = (f"<a href=\"/jobs/{e(c['job_id'])}\" class={e(state)}>{e(state)}</a>")
         path = "/candidates/" + urllib.parse.quote(c["ticker"])
         rows.append(f"<tr><td class=nw><b>{e(c['ticker'])}</b></td>"
                     f"<td class=\"muted sm-hide\">{e(c['source'] or '—')}</td>"
-                    f"<td>{e(c['note'] or '')}</td>"
+                    f"<td class=note title=\"{e(c['note'] or '')}\">{e(c['note'] or '')}</td>"
                     f'<td class="nw muted sm-hide">{_day(c["added_at"])}</td>'
                     f"<td class=nw>{state}</td>"
                     f'<td class=nw><form class=inline method="post" action="{e(path)}/analyze">'
@@ -374,37 +459,121 @@ def candidates_section(store):
             "<button>Add</button></form>" + table)
 
 
-_SORTABLE = (("ticker", "Ticker"), ("decision", "Decision"), ("date", "Date"), ("runs", "Runs"))
+# --- the watchlist ------------------------------------------------------------
+
+#: Views that order or narrow the list; a verdict is a view too.
+_VIEWS = ("closest", "inzone", "newest", "held", "az")
+_STATE_RANK = {"in": 0, "below": 1, "above": 2, None: 3}
+#: Verdicts that say no: in their zone or not, they are not something to buy.
+_NO = ("PASS", "SELL")
 
 
-def analyzed_section(corpus_path, params=None):
-    """The corpus index, folded away: sixty-odd rows nobody wants on first paint."""
-    params = params or {}
-    key, direction = corpus.sort_params(params.get("sort"), params.get("dir"))
-    decision = params.get("decision") if params.get("decision") in corpus.DECISIONS else None
+def _buyable_in_zone(r, far):
+    return far[r["ticker"]]["state"] == "in" and r["decision"] not in _NO
+
+
+def watchlist_section(corpus_path, params=None):
+    """The corpus as a buying list: in-zone first, then how far each of the rest is."""
+    view = (params or {}).get("view")
+    if view not in _VIEWS + corpus.DECISIONS:
+        view = "closest"
     everything = corpus.load(corpus_path)
-    rows = "".join(_analyzed_row(r)
-                   for r in corpus.sort_rows(corpus.filter_rows(everything, decision), key, direction))
-    table = (f"<div class=scroll><table><tr>{_analyzed_header(key, direction, decision)}</tr>{rows}</table></div>") if rows \
-        else "<p class=muted>No analyses to show.</p>"
-    opened = any(params.get(p) for p in ("sort", "dir", "decision"))
-    return section("analyzed", "Analyzed", _chips(everything, key, direction, decision) + table,
-                   opened, note=corpus.status(corpus_path))
+    cached = prices.load()
+    far = {r["ticker"]: corpus.distance(r, cached["prices"].get(r["ticker"])) for r in everything}
+    items = "".join(_watch_item(r, far[r["ticker"]]) for r in _watch_view(everything, far, view)) \
+        or "<p class=muted>No analyses to show.</p>"
+    return section("analyzed", "Watchlist",
+                   _chips(everything, far, view) + items +
+                   f"<p class=muted>{e(corpus.status(corpus_path))}</p>",
+                   opened=True, note=f"{len(everything)} · {_prices_note(cached['fetched_at'])}")
 
 
-def _analyzed_row(r):
+def _prices_note(fetched_at):
+    if not fetched_at:
+        return "prices not fetched yet"
+    stamp = "%H:%M" if _day(fetched_at) == _day(time.time()) else "%m-%d %H:%M"
+    return "prices " + time.strftime(stamp, time.localtime(fetched_at))
+
+
+def _watch_view(rows, far, view):
+    def closest(r):
+        d = far[r["ticker"]]
+        return r["decision"] in _NO, _STATE_RANK[d["state"]], d["pct"] or 0, r["ticker"].lower()
+    if view == "newest":
+        return sorted(sorted(rows, key=lambda r: r["ticker"].lower()), key=lambda r: r["date"], reverse=True)
+    if view == "az":
+        return sorted(rows, key=lambda r: r["ticker"].lower())
+    if view == "inzone":
+        rows = [r for r in rows if _buyable_in_zone(r, far)]
+    elif view == "held":
+        rows = [r for r in rows if r["held"]]
+    elif view in corpus.DECISIONS:
+        rows = corpus.filter_rows(rows, view)
+    return sorted(rows, key=closest)
+
+
+def _chips(rows, far, active):
+    """How much of the corpus says each thing, and one tap to see only that."""
+    counts = {d: sum(1 for r in rows if r["decision"] == d) for d in corpus.DECISIONS}
+    in_zone = sum(1 for r in rows if _buyable_in_zone(r, far))
+    chips = ([("closest", "Closest"), ("inzone", f"In zone ({in_zone})")] +
+             [(d, f"{d} ({counts[d]})") for d in corpus.DECISIONS if counts[d]] +
+             [("newest", "Newest"), ("held", "Held"), ("az", "A–Z")])
+    return "<p class=chips>" + "".join(
+        f"<span class=on>{e(label)}</span>" if view == active
+        else (f'<a data-keep-scroll href="/?{e(urllib.parse.urlencode({"view": view}))}#analyzed">'
+              f"{e(label)}</a>")
+        for view, label in chips) + "</p>"
+
+
+def _watch_item(r, far):
+    """Two lines: what the council said and how far the price is; then the evidence."""
     held = '<span class=held title="Held in portfolio"></span>' if r["held"] else ""
-    date = f'<td class="nw muted stale">{e(r["date"])} stale</td>' if r["stale"] \
-        else f'<td class="nw muted">{e(r["date"])}</td>'
-    return (f'<tr><td class=nw>{held}'
+    conviction = f' <span class=muted>{e(r["conviction"])}</span>' if r["conviction"] not in ("", "—") else ""
+    stale = " stale" if r["stale"] else ""
+    facts = [f"zone {e(r['buy_zone'])}", _price_fact(r, far), e(r["date"]) + stale]
+    return ("<div class=wl><div class=l1><span class=grow>" + held +
             f'<a href="{e(runner.REPORT_BASE)}/{e(urllib.parse.quote(r["ticker"]))}.html">'
-            f"<b>{e(r['ticker'])}</b></a>{_memo_link(r['ticker'])}</td>"
-            f"<td class=nw>{verdict(r['decision'])}</td><td class=\"nw sm-hide\">{e(r['delta'])}</td>"
-            f"<td>{e(r['buy_zone'])}</td><td class=nw>{e(r['price'])}</td>{date}"
-            f"<td class=\"nw sm-hide\">{e(r['runs'])}</td>"
-            f'<td class=nw><form class=inline method="post" action="/jobs">'
+            f"<b>{e(r['ticker'])}</b></a>{_memo_link(r['ticker'])} {verdict(r['decision'])}{conviction}"
+            f"</span>{_distance_badge(far, quiet=r['decision'] in _NO)}</div>"
+            f"<div class=l2><span class=grow>{' · '.join(f for f in facts if f)}</span>"
+            f"{_vote_bar(r['vote'])}"
+            f'<form class=inline method="post" action="/jobs">'
             f'<input type=hidden name=ticker value="{e(r["ticker"])}"><button>Re-run</button>'
-            "</form></td></tr>")
+            "</form></div></div>")
+
+
+def _price_fact(r, far):
+    if far["live"]:
+        return "now " + e(_money(r["price"], far["price"]))
+    return f"{e(r['price'])} at run" if far["price"] else ""
+
+
+def _money(template, value):
+    """A live number written the way the run wrote its price: "$181.35", "PLN 29.22"."""
+    amount = f"{value:,.2f}"
+    written = re.sub(r"\d[\d,]*(?:\.\d+)?", amount, template or "", count=1)
+    return written if written != (template or "") else amount
+
+
+def _distance_badge(far, quiet=False):
+    """Loud only where it is a reason to act: a PASS in its zone is still a no."""
+    if far["state"] == "in":
+        tone, text = "in", "in zone"
+    elif far["state"] == "below":
+        tone, text = "below", f"−{-far['pct'] * 100:.0f}% below"
+    elif far["state"] == "above":
+        pct = far["pct"] * 100
+        tone, text = "near" if pct <= 10 else "mid" if pct <= 25 else "far", f"+{pct:.0f}%"
+    else:
+        return ""
+    return f'<span class="dist {"far" if quiet else tone}">{text}</span>'
+
+
+def _vote_bar(vote):
+    """One cell per seat, coloured by how it voted; the words are on hover."""
+    cells = "".join(f"<i class=v-{label.lower()}></i>" * n for label, n in corpus.vote_counts(vote))
+    return f'<span class=vote title="{e(vote)}">{cells}</span>' if cells else ""
 
 
 def _memo_link(ticker):
@@ -412,41 +581,7 @@ def _memo_link(ticker):
     return f' <a class=muted href="{e(memo)}">memo</a>' if memo else ""
 
 
-def _analyzed_header(key, direction, decision):
-    """Every sortable heading is a link; the active one shows its way and offers the flip."""
-    cells = {}
-    for column, label in _SORTABLE:
-        if column == key:
-            target = "asc" if direction == "desc" else "desc"
-            label += " ▼" if direction == "desc" else " ▲"
-        else:
-            target = corpus.sort_params(column, None)[1]
-        hide = " sm-hide" if column == "runs" else ""
-        cells[column] = (f'<th class="nw{hide}"><a data-keep-scroll '
-                         f'href="{_analyzed_link(column, target, decision)}">{label}</a></th>')
-    return (cells["ticker"] + cells["decision"] + "<th class=sm-hide>Δ<th>Buy Zone<th class=nw>Price"
-            + cells["date"] + cells["runs"] + "<th>")
-
-
-def _analyzed_link(column, target, decision):
-    query = {"sort": column, "dir": target}
-    if decision:
-        query["decision"] = decision
-    return "/?" + e(urllib.parse.urlencode(query)) + "#analyzed"
-
-
-def _chips(rows, key, direction, active):
-    """How much of the corpus says each thing, and one tap to see only that."""
-    counts = {d: sum(1 for r in rows if r["decision"] == d) for d in corpus.DECISIONS}
-    chips = [(None, f"All ({len(rows)})")] + \
-            [(d, f"{d} ({counts[d]})") for d in corpus.DECISIONS if counts[d]]
-    return "<p class=chips>" + "".join(
-        f"<span class=on>{label}</span>" if d == active
-        else f'<a data-keep-scroll href="{_analyzed_link(key, direction, d)}">{label}</a>'
-        for d, label in chips) + "</p>"
-
-
-# A sort or filter reloads the page; put the reader back where they were, not at the top.
+# A chip reloads the page; put the reader back where they were, not at the top.
 KEEP_SCROLL_JS = """
 <script>
 addEventListener('click', function (ev) {
@@ -514,23 +649,51 @@ def can_continue(store, job):
             and progress.read_manifest(job["ticker"]) is not None)
 
 
-def job_page(store, job):
+def job_page(store, job, corpus_path=None):
     discover = job["kind"] == "discover"
     # A later run of the ticker has replaced the manifest: none of it is this job's.
     snapshot = None if discover or store.superseded(job["id"]) else progress.snapshot(job["ticker"])
-    body = _discovery_body(store, job) if discover else _pipeline_body(snapshot) if snapshot else ""
     stopped = stopped_step(store, job)
     active = job["state"] in ("running", "queued")
-
     label = f"Find candidates: {job['ticker']}" if discover else job["ticker"]
-    head = (f"<h1>{e(label)} <span class=muted>{e(job['state'])}</span></h1>"
-            f"<p class=muted>elapsed <span id=elapsed>{_ago(elapsed_of(job))}</span> · ")
+
+    meta = f"<p class=muted>elapsed <span id=elapsed>{_ago(elapsed_of(job))}</span> · "
     if snapshot:
-        head += f"fallbacks <span id=fallbacks>{_fallback_count(snapshot['workers'])}</span> · "
-    head += f"session {e(job['session_id'] or '—')}"
+        meta += f"fallbacks <span id=fallbacks>{_fallback_count(snapshot['workers'])}</span> · "
+    meta += f"session {e(job['session_id'] or '—')}"
     if job["resumes"]:
-        head += f" · resumed {e(job['resumes'])}×"
-    head += "</p>"
+        meta += f" · resumed {e(job['resumes'])}×"
+    meta += "</p>"
+
+    thread = "".join(
+        f"<div class=qa><p><b>{e(q['question'])}</b></p>"
+        f"<p class='a{'' if q['answer'] else ' muted'}'>{e(q['answer'] or 'waiting for the session…')}</p></div>"
+        for q in store.questions_for(job["id"]))
+    ask = (f'<form method="post" action="/jobs/{e(job["id"])}/questions">'
+           '<textarea name=question rows=3 placeholder="Ask this run a question — '
+           'why WAIT? what fell over? re-run synthesis assuming X."></textarea>'
+           "<p><button>Ask</button></p></form>")
+    if active:
+        ask = "<p class=muted>Questions can be asked once the run releases its session.</p>" + ask
+    questions = section("questions", "Questions", thread + ask)
+
+    card = None
+    if not discover and job["state"] == "done" and not stopped:
+        card = _verdict_card(store, job, corpus_path)
+    if card:
+        # Finished: the answer first, the machinery folded away under it.
+        head = (f"<h1>{e(label)} <span class=muted>finished {_day(job['finished_at'])} · "
+                f"{_ago(elapsed_of(job))}</span></h1>" + card)
+        if job["error"]:
+            head += f"<div class=err>{e(job['error'])}</div>"
+        pipeline = _pipeline_body(snapshot, active, timings=False) if snapshot else ""
+        details = section("details", "Run details",
+                          meta + (_timings(snapshot["steps"], snapshot["gate_passes"]) if snapshot else ""),
+                          opened=False)
+        return page(f"{label} — council", head + pipeline + questions + details)
+
+    body = _discovery_body(store, job) if discover else _pipeline_body(snapshot, active) if snapshot else ""
+    head = f"<h1>{e(label)} <span class=muted>{e(job['state'])}</span></h1>" + meta
     if stopped:
         head += f"<p class=muted>Pipeline stopped at {e(stopped)}.</p>"
         if can_continue(store, job):
@@ -548,31 +711,59 @@ def job_page(store, job):
         head += (f'<form method="post" action="/jobs/{e(job["id"])}/cancel" style="margin:.5rem 0">'
                  "<button>Cancel run</button></form>")
 
-    thread = "".join(
-        f"<div class=qa><p><b>{e(q['question'])}</b></p>"
-        f"<p class='a{'' if q['answer'] else ' muted'}'>{e(q['answer'] or 'waiting for the session…')}</p></div>"
-        for q in store.questions_for(job["id"]))
-    ask = (f'<form method="post" action="/jobs/{e(job["id"])}/questions">'
-           '<textarea name=question rows=3 placeholder="Ask this run a question — '
-           'why WAIT? what fell over? re-run synthesis assuming X."></textarea>'
-           "<p><button>Ask</button></p></form>")
-    if active:
-        ask = "<p class=muted>Questions can be asked once the run releases its session.</p>" + ask
-
     return page(f"{label} — council",
-                head + body + section("questions", "Questions", thread + ask) +
+                head + body + questions +
                 (POLL_JS.replace("@STATE@", job["state"]) if active else ""))
 
 
-def _pipeline_body(snapshot):
-    """Ten checkpoints on one track, then the twelve seats, then the raw clock."""
+def _verdict_card(store, job, corpus_path):
+    """What the council said, where the price is now, and the way to the reasons.
+
+    The corpus row is this run's only if it is dated no earlier than the run
+    started; an older row is an earlier run's, so only the run's own verdict shows."""
+    started = _day(store_mod.first_start(job))
+    row = next((r for r in (corpus.load(corpus_path) if corpus_path else [])
+                if r["ticker"] == job["ticker"] and r["date"] >= started), None)
+    decision = row["decision"] if row else (store.get_metrics(job["id"]) or {}).get("verdict")
+    if not (job["report_url"] or decision):
+        return None
+    card = f"<div class=card><p class=big>{verdict(decision)}"
+    if row and row["conviction"] not in ("", "—"):
+        card += f' <span class=muted>{e(row["conviction"])} conviction</span>'
+    card += "</p>"
+    if row:
+        far = corpus.distance(row, prices.load()["prices"].get(row["ticker"]))
+        price = (f"<small>Price now</small>{e(_money(row['price'], far['price']))}"
+                 f"<small>{e(row['price'])} at run</small>") if far["live"] \
+            else f"<small>Price at run</small>{e(row['price'])}"
+        card += (f"<div class=cells><div><small>Buy zone</small>{e(row['buy_zone'])}</div>"
+                 f"<div>{price}</div>"
+                 f"<div><small>Distance</small>{_distance_badge(far) or '—'}</div></div>")
+        counts = corpus.vote_counts(row["vote"])
+        if counts:
+            card += (f"<p class=tally>{_vote_bar(row['vote'])} "
+                     + " · ".join(f"{n} {label}" for label, n in counts) + "</p>")
+    if job["report_url"]:
+        memo = runner.memo_url(job["ticker"], since=store_mod.first_start(job))
+        card += (f'<p class=actions><a class=btn href="{e(job["report_url"])}">Report</a>'
+                 + (f'<a class=btn href="{e(memo)}">Memo</a>' if memo else "") + "</p>")
+    else:
+        card += f'<p class=actions><a class=btn href="/jobs/{e(job["id"])}/verdict">Verdict</a></p>'
+    return card + "</div>"
+
+
+def _pipeline_body(snapshot, active, timings=True):
+    """Eleven checkpoints on one track, then the twelve seats, then the raw clock.
+    Open while the run is live; once it has settled, the outcome is said elsewhere."""
     gate = snapshot["gate_passes"]
     track = "".join(f'<li id="step-{e(s["name"])}" class="{_step_class(s)}"{_step_title(s)}><i></i>'
                     f'<span class=lbl>{e(s["label"])}</span>'
                     f'<span class=t>{e(_step_time(s, gate))}</span></li>'
                     for s in snapshot["steps"])
+    gone = not active and all(s["status"] == "pending" for s in snapshot["steps"])
     return section("pipeline", "Pipeline", "<ol class=track>" + track + "</ol>"
-                   + _experts_grid(snapshot) + _timings(snapshot["steps"], gate))
+                   + _experts_grid(snapshot) + (_timings(snapshot["steps"], gate) if timings else ""),
+                   opened=active, note="step record no longer on disk" if gone else "")
 
 
 def _step_class(step):
@@ -742,7 +933,7 @@ class _Handler(BaseHTTPRequestHandler):
         if job is None:
             return self._send(404, page("Not found", "<h1>No such job</h1>"))
         if tail == "":
-            return self._send(200, job_page(self.store, job))
+            return self._send(200, job_page(self.store, job, self._corpus_path()))
         if tail == "status.json":
             return self._json(status_of(self.store, job))
         if tail == "verdict":

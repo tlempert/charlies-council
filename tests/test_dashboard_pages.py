@@ -6,6 +6,8 @@ a broken f-string in a page shows up nowhere else.
 """
 import json
 import os
+import re
+import time
 
 import pytest
 
@@ -584,19 +586,36 @@ class TestTheLocalVerdict:
         assert "No verdict.md" in body
 
 
-class TestTheAnalyzedList:
-    """The corpus index, read-only, folded away until asked for."""
+def cache_prices(quotes, fetched_at=None):
+    """What the background refresher would have left on disk."""
+    store_mod.home().mkdir(parents=True, exist_ok=True)
+    (store_mod.home() / "prices.json").write_text(json.dumps(
+        {"fetched_at": fetched_at or time.time(), "prices": quotes}), encoding="utf-8")
 
-    def test_the_section_is_collapsed_and_says_how_much_corpus_there_is(self, client):
+
+def report_order(body, *tickers):
+    return [body.index(f"investor-reports/{t}.html") for t in tickers]
+
+
+class TestTheWatchlist:
+    """The corpus as a buying list: what is in its zone, and how far the rest are."""
+
+    def test_the_section_is_open_and_says_how_much_corpus_there_is(self, client):
         body = client.get("/")[1]
-        assert "<details id=analyzed>" in body and "</details>" in body
+        assert folded(body, "analyzed", "Watchlist") is True
         assert "5 tickers, updated 2026-09-05" in body
+
+    def test_it_is_a_list_of_two_line_items_not_a_table(self, client):
+        body = client.get("/")[1]
+        watchlist = body[body.index("<details id=analyzed"):body.index("</details>", body.index("<details id=analyzed"))]
+        assert "<table" not in watchlist
+        assert watchlist.count("<div class=wl>") == 5
 
     def test_every_analyzed_ticker_is_listed_with_its_verdict(self, client):
         body = client.get("/")[1]
         for ticker in ("FLO", "TCEHY", "ACN", "INTC", "DNP.WA"):
             assert ticker in body
-        assert "$145–$193" in body
+        assert "zone $145–$193" in body
 
     def test_a_ticker_links_to_its_published_report(self, client):
         assert "https://tlempert.github.io/investor-reports/FLO.html" in client.get("/")[1]
@@ -607,11 +626,53 @@ class TestTheAnalyzedList:
         assert "https://tlempert.github.io/investor-reports/ACN_memo.html" in body
         assert "FLO_memo.html" not in body
 
-    def test_the_default_order_is_the_newest_analysis_first(self, client):
+    def test_the_default_order_is_in_zone_then_above_then_unknown(self, client):
         body = client.get("/")[1]
-        assert body.index("ACN.html") < body.index("INTC.html") < body.index("FLO.html")
+        a, d, i, f, t = report_order(body, "ACN", "DNP.WA", "INTC", "FLO", "TCEHY")
+        assert a < d < i < f < t
 
-    def test_the_verdict_is_the_one_coloured_thing_in_a_row(self, client):
+    def test_below_the_zone_comes_before_above_it(self, client):
+        cache_prices({"INTC": 40.0, "ACN": 200.0})
+        body = client.get("/")[1]
+        d, i, a, f = report_order(body, "DNP.WA", "INTC", "ACN", "FLO")
+        assert d < i < a < f
+
+    def test_the_badge_says_in_zone_or_how_far_away(self, client):
+        cache_prices({"INTC": 40.0, "ACN": 200.0})
+        body = client.get("/")[1]
+        assert '<span class="dist in">in zone</span>' in body          # DNP.WA
+        assert '<span class="dist below">−11% below</span>' in body   # INTC 40 vs 45
+        assert '<span class="dist near">+4%</span>' in body            # ACN 200 vs 193
+
+    def test_far_above_the_zone_is_muted(self, client):
+        assert '<span class="dist far">+37%</span>' in client.get("/")[1]   # INTC 68.50 vs 50
+
+    def test_a_live_price_says_now_and_a_run_day_price_says_at_run(self, client):
+        cache_prices({"ACN": 175.0})
+        body = client.get("/")[1]
+        assert "now $175.00" in body
+        assert "$68.50 at run" in body
+
+    def test_a_live_quote_in_other_units_falls_back_to_the_run_day_price(self, client):
+        cache_prices({"DNP.WA": 2922.0})
+        body = client.get("/")[1]
+        assert "PLN 29.22 at run" in body and "2,922" not in body
+
+    def test_the_vote_is_a_bar_of_one_cell_per_seat(self, client):
+        body = client.get("/")[1]
+        start = body.index('<span class=vote title="8 BUY, 3 HOLD, 1 PASS">')
+        bar = body[start:body.index("</span>", start)]
+        assert bar.count("<i class=v-buy>") == 8
+        assert bar.count("<i class=v-hold>") == 3
+        assert bar.count("<i class=v-pass>") == 1
+
+    def test_the_note_says_when_prices_were_fetched(self, client):
+        assert "5 · prices not fetched yet" in client.get("/")[1]
+        cache_prices({"ACN": 175.0}, fetched_at=time.mktime((2026, 12, 4, 9, 30, 0, 0, 0, -1)))
+        assert "5 · prices " in client.get("/")[1]
+        assert "09:30" in client.get("/")[1]
+
+    def test_the_verdict_is_the_one_coloured_word_in_a_row(self, client):
         body = client.get("/")[1]
         assert "<span class=d-buy>BUY</span>" in body
         assert "<span class=d-wait>WAIT</span>" in body
@@ -623,7 +684,7 @@ class TestTheAnalyzedList:
         body = client.get("/")[1]
         assert "⚠️" not in body and "✅" not in body
         assert 'title="Held in portfolio"' in body
-        assert "stale" in body
+        assert "2026-01-11 stale" in body
 
     def test_a_row_offers_a_re_run_that_queues_the_ticker(self, client, store):
         assert "Re-run" in client.get("/")[1]
@@ -637,55 +698,86 @@ class TestTheAnalyzedList:
         assert "Silicon Council" in body
 
 
-class TestSortingAndFilteringTheAnalyzedList:
-    """Sixty rows on a phone: the header links and the chips are the whole interface."""
+class TestAPassIsNotABuyingChance:
+    """A PASS sitting in its zone is still a no: it must not crowd out the buys."""
 
-    def test_a_column_heading_links_to_itself_carrying_the_current_filter(self, client):
-        body = client.get("/?decision=BUY")[1]
-        assert 'href="/?sort=ticker&amp;dir=asc&amp;decision=BUY#analyzed"' in body
+    @pytest.fixture
+    def passed_in_zone(self, client, tmp_path):
+        index = tmp_path / "CORPUS_INDEX.md"
+        index.write_text(
+            "**Last updated:** 2026-12-04\n\n"
+            "| Ticker | Held | Decision | Δ vs Prior | Buy Zone | Price @ Analysis | Conv. | Council Vote | Date | Runs | Stale |\n"
+            "|---|---|---|---|---|---|---|---|---|---|---|\n"
+            "| [CRWV](CRWV_Analysis_2026-04-28.md) |  | **PASS** | NEW | $15–$25 | $15 | High | 12 PASS | 2026-04-28 | 1 |  |\n"
+            "| [ADBE](ADBE_Analysis_2026-09-13.md) |  | **BUY** | NEW | $181–$268 | $250 | Moderate | 8 BUY, 4 WAIT | 2026-09-13 | 1 |  |\n"
+            "| [NU](NU_Analysis_2026-11-08.md) |  | **WAIT** | NEW | $5.82–$11.66 | $12.03 | Low | 6 WAIT, 6 PASS | 2026-11-08 | 1 |  |\n",
+            encoding="utf-8")
+        client.config["corpus_index"] = str(index)
+        return client
 
-    def test_the_column_being_sorted_says_which_way_and_offers_the_flip(self, client):
-        body = client.get("/?sort=runs&dir=desc")[1]
-        assert "Runs ▼" in body
-        assert 'href="/?sort=runs&amp;dir=asc#analyzed"' in body
+    def test_closest_puts_a_pass_after_every_live_decision(self, passed_in_zone):
+        body = passed_in_zone.get("/")[1]
+        adbe, nu, crwv = report_order(body, "ADBE", "NU", "CRWV")
+        assert adbe < nu < crwv
 
-    def test_sorting_by_ticker_reorders_the_rows_alphabetically(self, client):
-        body = client.get("/?sort=ticker&dir=asc")[1]
-        assert body.index("ACN.html") < body.index("FLO.html") < body.index("TCEHY.html")
+    def test_a_pass_in_its_zone_wears_a_quiet_badge(self, passed_in_zone):
+        body = passed_in_zone.get("/")[1]
+        assert body.count('<span class="dist in">in zone</span>') == 1          # ADBE only
+        assert '<span class="dist far">in zone</span>' in body                   # CRWV
 
-    def test_a_column_nobody_has_is_the_default_order_rather_than_an_error(self, client):
-        status, body = client.get("/?sort=colour&dir=sideways")
-        assert status == 200
-        assert body.index("ACN.html") < body.index("FLO.html")
+    def test_in_zone_counts_and_lists_only_what_could_be_bought(self, passed_in_zone):
+        assert "In zone (1)" in passed_in_zone.get("/")[1]
+        body = passed_in_zone.get("/?view=inzone")[1]
+        assert "investor-reports/ADBE.html" in body and "investor-reports/CRWV.html" not in body
+
+
+class TestTheWatchlistChips:
+    """Sixty rows on a phone: the chips are the whole interface."""
+
+    def test_closest_is_the_chip_in_force_by_default(self, client):
+        body = client.get("/")[1]
+        assert "<span class=on>Closest</span>" in body
+        for view in ("newest", "held", "az", "inzone", "BUY", "WAIT"):
+            assert f'href="/?view={view}#analyzed"' in body
 
     def test_the_chips_count_the_whole_corpus_not_the_filtered_view(self, client):
-        body = client.get("/?decision=BUY")[1]
-        assert "All (5)" in body and "BUY (3)" in body and "WAIT (2)" in body
+        body = client.get("/?view=BUY")[1]
+        assert "In zone (2)" in body and "WAIT (2)" in body
+        assert "<span class=on>BUY (3)</span>" in body
 
     def test_a_verdict_no_row_carries_gets_no_chip(self, client):
         assert "HOLD (" not in client.get("/")[1]
 
-    def test_the_chip_in_force_is_shown_but_not_offered_again(self, client):
-        body = client.get("/?decision=BUY")[1]
-        assert "<span class=on>BUY (3)</span>" in body
-        assert "decision=WAIT" in body
+    def test_in_zone_keeps_only_the_rows_inside_their_zone(self, client):
+        body = client.get("/?view=inzone")[1]
+        assert "ACN.html" in body and "DNP.WA.html" in body and "INTC.html" not in body
 
-    def test_filtering_to_one_verdict_drops_the_other_rows(self, client):
-        body = client.get("/?decision=BUY")[1]
+    def test_a_verdict_chip_keeps_only_that_verdict(self, client):
+        body = client.get("/?view=BUY")[1]
         assert "ACN.html" in body and "INTC.html" not in body
 
-    def test_a_verdict_the_council_does_not_use_shows_the_whole_corpus(self, client):
-        body = client.get("/?decision=SOON")[1]
-        assert "INTC.html" in body and "ACN.html" in body
+    def test_held_keeps_only_the_portfolio(self, client):
+        body = client.get("/?view=held")[1]
+        assert "TCEHY.html" in body and "ACN.html" not in body
 
-    def test_the_section_is_folded_away_until_something_is_asked_of_it(self, client):
-        assert "<details id=analyzed>" in client.get("/")[1]
-        assert "<details id=analyzed open>" in client.get("/?sort=ticker")[1]
-        assert "<details id=analyzed open>" in client.get("/?decision=BUY")[1]
+    def test_newest_puts_the_latest_analysis_first(self, client):
+        body = client.get("/?view=newest")[1]
+        a, d, i, t, f = report_order(body, "ACN", "DNP.WA", "INTC", "TCEHY", "FLO")
+        assert a < d < i < t < f
+
+    def test_a_to_z_sorts_by_ticker(self, client):
+        body = client.get("/?view=az")[1]
+        a, d, f, i, t = report_order(body, "ACN", "DNP.WA", "FLO", "INTC", "TCEHY")
+        assert a < d < f < i < t
+
+    def test_a_view_nobody_has_is_the_default_rather_than_an_error(self, client):
+        status, body = client.get("/?view=sideways")
+        assert status == 200
+        assert "<span class=on>Closest</span>" in body
 
 
 class TestThePageOnAPhone:
-    """A 375px screen: the page stays its own width, and re-sorting keeps your place."""
+    """A 375px screen: the page stays its own width, and a chip keeps your place."""
 
     def test_every_table_scrolls_sideways_inside_its_own_box(self, client, store):
         store.add_candidate("FLO", "manual", "a note")
@@ -693,20 +785,52 @@ class TestThePageOnAPhone:
         body = client.get("/")[1]
         assert body.count("<table") == body.count("<div class=scroll><table") > 0
 
-    def test_low_value_columns_fold_away_on_a_narrow_screen(self, client):
+    def test_low_value_columns_fold_away_on_a_narrow_screen(self, client, store):
+        store.add_candidate("FLO", "manual", "a note")
         body = client.get("/")[1]
         assert "sm-hide" in body
         assert "@media (max-width: 520px)" in body and ".sm-hide { display: none; }" in body
 
-    def test_a_sort_or_filter_link_lands_back_on_the_analyzed_list(self, client):
+    def test_a_long_candidate_note_is_one_clipped_line_with_the_whole_note_on_hover(self, client, store):
+        store.add_candidate("FLO", "manual", "a very long reason " * 10)
         body = client.get("/")[1]
-        assert "<details id=analyzed" in body
-        assert "sort=date&amp;dir=asc#analyzed" in body
-        assert "decision=WAIT#analyzed" in body
+        assert '<td class=note title="a very long reason' in body
+        assert "td.note {" in body and "text-overflow: ellipsis" in body
 
-    def test_re_sorting_restores_the_scroll_position(self, client):
+    def test_chips_are_big_enough_to_tap(self, client):
+        assert "min-height: 44px" in client.get("/")[1]
+
+    def test_a_chip_restores_the_scroll_position(self, client):
         body = client.get("/")[1]
         assert "data-keep-scroll" in body and "sessionStorage" in body
+
+
+class TestTheRunningStrip:
+    def test_an_idle_council_shows_no_strip(self, client, store):
+        job_id = store.enqueue("ADBE")
+        store.finish(job_id, "done")
+        assert "class=strip" not in client.get("/")[1]
+
+    def test_a_running_analysis_says_which_step_it_is_on(self, client, store, council_root):
+        job_id = store.enqueue("ADBE")
+        store.mark_running(job_id, "sess-1")
+        body = client.get("/")[1]
+        strip = body[body.index("<div class=strip>"):]
+        strip = strip[:strip.index("</div>")]
+        assert f'href="/jobs/{job_id}"' in strip
+        assert "running · Forensic search" in strip
+        assert "<span class=bar>" in strip
+
+    def test_a_queued_one_says_queued(self, client, store):
+        store.enqueue("ADBE")
+        body = client.get("/")[1]
+        strip = body[body.index("<div class=strip>"):]
+        assert "queued" in strip[:strip.index("</div>")]
+
+    def test_the_strip_sits_above_the_watchlist(self, client, store):
+        store.enqueue("ADBE")
+        body = client.get("/")[1]
+        assert body.index("<div class=strip>") < body.index("<details id=analyzed")
 
 
 class TestTheCandidateList:
@@ -819,7 +943,7 @@ class TestFindingCandidatesFromThePage:
         bar = body[body.index("<span class=bar>"):body.index("</span>", body.index("<span class=bar>"))]
         assert bar.count("<i class=") == 11
         assert "<i class=done>" in bar and "<i class=failed>" in bar and "<i class=pending>" in bar
-        assert "forensic" in body
+        assert "Forensic search" in body
 
     def test_a_finished_scan_shows_what_it_said_and_what_it_parked(self, client, store, tmp_path):
         job_id = store.enqueue_discovery("UK consumer")
@@ -845,9 +969,10 @@ class TestFindingCandidatesFromThePage:
 
 def folded(body, section_id, title):
     """The heading a section folds under, read the way a browser would see it."""
-    start = body.find(f"<details id={section_id}")
-    if start < 0:
+    match = re.search(rf"<details id={re.escape(section_id)}[ >]", body)
+    if match is None:
         return None
+    start = match.start()
     opening = body[start:body.index(">", start) + 1]
     summary = body[body.index("<summary>", start):body.index("</summary>", start)]
     assert f"<h2>{title}</h2>" in summary, summary
@@ -857,16 +982,33 @@ def folded(body, section_id, title):
 class TestEverySectionFolds:
     """On a phone every section is a tap to fold, and stays the way it was left."""
 
-    def test_the_home_page_folds_each_section_and_keeps_the_corpus_closed(self, client, store):
+    def test_the_home_page_opens_the_watchlist_and_folds_the_rest(self, client, store):
         store.add_candidate("FLO", "manual", "a note")
-        store.enqueue("ADBE")
+        failed = store.enqueue("ADBE")
+        store.finish(failed, "failed", exit_code=1)
+        store.finish(store.enqueue("ACN"), "done")
         body = client.get("/")[1]
-        assert folded(body, "analyze", "Analyze") is True
-        assert folded(body, "runs", "Runs") is True
-        assert folded(body, "candidates", "Candidates") is True
-        assert folded(body, "discover", "Find candidates") is True
-        assert folded(body, "analyzed", "Analyzed") is False
-        assert "5 tickers, updated 2026-09-05" in body
+        assert folded(body, "analyze", "Analyze") is None and "name=ticker" in body
+        assert folded(body, "analyzed", "Watchlist") is True
+        assert folded(body, "candidates", "Candidates") is False
+        assert folded(body, "runs", "Run history") is False
+        assert folded(body, "discover", "Find candidates") is False
+        assert "1 waiting" in body
+        assert "2 runs · 1 failed" in body
+
+    def test_a_full_page_of_runs_says_there_are_more(self, client, store):
+        for n in range(51):
+            store.finish(store.enqueue(f"T{n}"), "done")
+        assert "50+ runs" in client.get("/")[1]
+
+    def test_the_sections_come_in_the_order_they_are_read(self, client, store):
+        body = client.get("/")[1]
+        order = [body.index(f"<details id={s}") for s in ("analyzed", "candidates", "runs", "discover")]
+        assert order == sorted(order)
+
+    def test_the_run_history_has_no_separate_open_link(self, client, store):
+        store.enqueue("ADBE")
+        assert ">open</a>" not in client.get("/")[1]
 
     def test_an_analysis_page_folds_its_pipeline_and_its_questions(self, client, store, council_root):
         job_id = store.enqueue("ADBE")
@@ -895,4 +1037,100 @@ class TestEverySectionFolds:
         for path in ("/", "/metrics", f"/jobs/{job_id}"):
             body = client.get(path)[1]
             script = body[body.index("FOLD_KEY"):]
-            assert "localStorage" in script and "try {" in script and "'toggle'" in script
+            assert "localStorage" in script and "try {" in script
+
+    def test_only_a_tap_is_remembered_not_the_open_a_page_arrives_with(self, client):
+        # Browsers fire `toggle` for a <details open> as it is parsed, so a toggle
+        # listener records every server default as the reader's choice.
+        script = client.get("/")[1]
+        script = script[script.index("FOLD_KEY"):]
+        assert "'toggle'" not in script and "addEventListener('click'" in script
+        assert "'fold2:'" in script          # values the toggle listener saved are ignored
+
+
+def started_on(store, job_id, day):
+    """Backdate a job's start, so the corpus row of that day belongs to it."""
+    when = time.mktime(time.strptime(day + " 12:00", "%Y-%m-%d %H:%M"))
+    store.db.execute("UPDATE jobs SET started_at = ?, first_started_at = ? WHERE id = ?",
+                     (when, when, job_id))
+
+
+class TestTheVerdictCard:
+    """A finished analysis answers the question first: what did the council say."""
+
+    @pytest.fixture
+    def acn(self, store):
+        job_id = store.enqueue("ACN")
+        store.mark_running(job_id, "sess-1")
+        started_on(store, job_id, "2026-08-20")
+        store.finish(job_id, "done", report_url="https://example.test/ACN.html")
+        store.save_metrics(job_id, {"stopped_at": None, "verdict": "BUY"})
+        return job_id
+
+    def card(self, body):
+        start = body.index("<div class=card>")
+        return body[start:body.index("<details id=", start)]
+
+    def test_the_card_carries_the_corpus_row_this_run_wrote(self, client, acn):
+        card = self.card(client.get(f"/jobs/{acn}")[1])
+        assert "<span class=d-buy>BUY</span>" in card
+        assert "Low" in card
+        assert "$145–$193" in card
+        assert "$181.35" in card
+        assert '<span class="dist in">in zone</span>' in card
+        assert "8 BUY · 3 HOLD · 1 PASS" in card
+        assert card.count("<i class=v-buy>") == 8
+
+    def test_the_card_uses_the_live_price_when_there_is_one(self, client, acn):
+        cache_prices({"ACN": 200.0})
+        card = self.card(client.get(f"/jobs/{acn}")[1])
+        assert "$200.00" in card and '<span class="dist near">+4%</span>' in card
+
+    def test_the_price_cell_says_now_once_and_the_run_price_beneath(self, client, acn):
+        cache_prices({"ACN": 200.0})
+        card = self.card(client.get(f"/jobs/{acn}")[1])
+        assert "<div><small>Price now</small>$200.00<small>$181.35 at run</small></div>" in card
+        assert "now $200.00" not in card
+
+    def test_report_and_memo_are_big_buttons(self, client, acn, published_memo):
+        published_memo("ACN")
+        card = self.card(client.get(f"/jobs/{acn}")[1])
+        assert '<a class=btn href="https://example.test/ACN.html">Report</a>' in card
+        assert 'class=btn href="https://tlempert.github.io/investor-reports/ACN_memo.html">Memo</a>' in card
+        assert ".btn {" in client.get(f"/jobs/{acn}")[1]
+
+    def test_the_heading_says_when_it_finished(self, client, acn):
+        body = client.get(f"/jobs/{acn}")[1]
+        assert f"<h1>ACN <span class=muted>finished {time.strftime('%Y-%m-%d')}" in body
+
+    def test_a_corpus_row_older_than_the_run_is_not_this_runs_card(self, client, store):
+        job_id = store.enqueue("INTC")
+        store.mark_running(job_id, "sess-1")
+        store.finish(job_id, "done", report_url="https://example.test/INTC.html")
+        store.save_metrics(job_id, {"stopped_at": None, "verdict": "PASS"})
+        card = self.card(client.get(f"/jobs/{job_id}")[1])
+        assert "<span class=d-pass>PASS</span>" in card
+        assert "$45–$50" not in card and "6 WAIT" not in card
+
+    def test_the_run_details_and_timings_are_folded_away_below_the_questions(
+            self, client, acn, council_root):
+        finish_the_pipeline(council_root)
+        body = client.get(f"/jobs/{acn}")[1]
+        assert folded(body, "details", "Run details") is False
+        details = body[body.index("<details id=details"):]
+        assert "session sess-1" in details and "<summary>Timings</summary>" in details
+        assert body.index("<details id=questions") < body.index("<details id=details")
+
+    def test_the_pipeline_is_folded_once_the_run_has_settled(self, client, acn, council_root):
+        finish_the_pipeline(council_root)
+        assert folded(client.get(f"/jobs/{acn}")[1], "pipeline", "Pipeline") is False
+
+    def test_a_settled_run_whose_steps_are_gone_says_so(self, client, store, acn):
+        body = client.get(f"/jobs/{acn}")[1]         # no ACN manifest under COUNCIL_ROOT
+        summary = body[body.index("<details id=pipeline"):body.index("</summary>", body.index("<details id=pipeline"))]
+        assert "step record no longer on disk" in summary
+
+    def test_a_running_run_has_no_card(self, client, store, council_root):
+        job_id = store.enqueue("ADBE")
+        store.mark_running(job_id, "sess-1")
+        assert "<div class=card>" not in client.get(f"/jobs/{job_id}")[1]

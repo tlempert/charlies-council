@@ -53,66 +53,6 @@ class TestReadingTheTable:
         assert all(r["ticker"] not in ("Ticker", "BUY") for r in corpus.load(FIXTURE))
 
 
-def _row(ticker, decision="BUY", date="2026-01-01", runs=1):
-    return {"ticker": ticker, "decision": decision, "date": date, "runs": runs}
-
-
-class TestSortingTheTable:
-    """The page asks for a column; the corpus decides what that column means."""
-
-    def test_the_default_column_is_the_date_newest_first(self):
-        assert [r["ticker"] for r in corpus.sort_rows(corpus.load(FIXTURE), None, None)] == \
-            ["ACN", "DNP.WA", "INTC", "TCEHY", "FLO"]
-
-    def test_asking_for_the_date_ascending_puts_the_oldest_analysis_first(self):
-        assert [r["ticker"] for r in corpus.sort_rows(corpus.load(FIXTURE), "date", "asc")] == \
-            ["FLO", "TCEHY", "INTC", "DNP.WA", "ACN"]
-
-    def test_tickers_sort_alphabetically_without_caring_about_case(self):
-        rows = [_row("abbv"), _row("ACN"), _row("Zm")]
-        assert [r["ticker"] for r in corpus.sort_rows(rows, "ticker", "asc")] == ["abbv", "ACN", "Zm"]
-
-    def test_the_ticker_column_flips_to_reverse_alphabetical(self):
-        assert [r["ticker"] for r in corpus.sort_rows(corpus.load(FIXTURE), "ticker", "desc")] == \
-            ["TCEHY", "INTC", "FLO", "DNP.WA", "ACN"]
-
-    def test_the_decision_column_ranks_by_verdict_not_by_alphabet(self):
-        rows = [_row("A", "SELL"), _row("B", "HOLD"), _row("C", "BUY"),
-                _row("D", "PASS"), _row("E", "WAIT")]
-        assert [r["ticker"] for r in corpus.sort_rows(rows, "decision", "asc")] == \
-            ["C", "E", "B", "D", "A"]
-
-    def test_a_strong_buy_ranks_above_a_buy(self):
-        rows = [_row("A", "BUY"), _row("B", "STRONG BUY")]
-        assert [r["ticker"] for r in corpus.sort_rows(rows, "decision", "asc")] == ["B", "A"]
-
-    def test_a_verdict_the_council_does_not_use_sorts_below_the_ones_it_does(self):
-        rows = [_row("A", "MAYBE"), _row("B", "SELL"), _row("C", "BUY")]
-        assert [r["ticker"] for r in corpus.sort_rows(rows, "decision", "asc")] == ["C", "B", "A"]
-
-    def test_rows_sharing_a_verdict_are_broken_by_the_newest_analysis(self):
-        assert [r["ticker"] for r in corpus.sort_rows(corpus.load(FIXTURE), "decision", "asc")] == \
-            ["ACN", "TCEHY", "FLO", "DNP.WA", "INTC"]
-
-    def test_the_runs_column_counts_down_from_the_most_analyzed(self):
-        assert [r["ticker"] for r in corpus.sort_rows(corpus.load(FIXTURE), "runs", None)] == \
-            ["DNP.WA", "TCEHY", "ACN", "INTC", "FLO"]
-
-    def test_a_column_that_does_not_exist_falls_back_to_the_date(self):
-        rows = corpus.load(FIXTURE)
-        assert corpus.sort_rows(rows, "colour", None) == corpus.sort_rows(rows, "date", "desc")
-
-    def test_a_direction_that_is_not_one_falls_back_to_the_column_default(self):
-        rows = corpus.load(FIXTURE)
-        assert corpus.sort_rows(rows, "ticker", "sideways") == corpus.sort_rows(rows, "ticker", "asc")
-
-    def test_sorting_leaves_the_rows_it_was_given_alone(self):
-        rows = corpus.load(FIXTURE)
-        before = [r["ticker"] for r in rows]
-        corpus.sort_rows(rows, "ticker", "asc")
-        assert [r["ticker"] for r in rows] == before
-
-
 class TestFilteringByDecision:
     def test_one_verdict_keeps_only_the_rows_carrying_it(self):
         assert [r["ticker"] for r in corpus.filter_rows(corpus.load(FIXTURE), "WAIT")] == \
@@ -158,3 +98,108 @@ class TestStatusLine:
 class TestTheDefaultPath:
     def test_the_default_index_is_the_one_build_corpus_index_writes(self):
         assert corpus.default_path().endswith("/reports/CORPUS_INDEX.md")
+
+
+class TestReadingABuyZone:
+    def test_a_dollar_range_gives_its_two_ends(self):
+        assert corpus.zone_bounds("$162–$215") == (162.0, 215.0)
+
+    def test_a_currency_word_range_gives_its_two_ends(self):
+        assert corpus.zone_bounds("PLN 16.38–PLN 38") == (16.38, 38.0)
+
+    def test_decimals_and_other_currency_signs_are_read(self):
+        assert corpus.zone_bounds("$5.82–$11.66") == (5.82, 11.66)
+        assert corpus.zone_bounds("€40–€55") == (40.0, 55.0)
+
+    def test_thousands_separators_are_read_as_one_number(self):
+        assert corpus.zone_bounds("$1,200–$1,500") == (1200.0, 1500.0)
+
+    def test_a_single_price_is_a_zone_of_one_point(self):
+        assert corpus.zone_bounds("$60") == (60.0, 60.0)
+
+    def test_the_first_and_last_numbers_bound_the_zone(self):
+        assert corpus.zone_bounds("$90 (trim) – $100 – $130") == (90.0, 130.0)
+
+    def test_a_zone_written_high_to_low_still_reads_low_to_high(self):
+        assert corpus.zone_bounds("$44–$11") == (11.0, 44.0)          # PYPL, as the index has it
+
+    def test_no_zone_is_none(self):
+        for text in ("—", "", None, "n/a"):
+            assert corpus.zone_bounds(text) is None
+
+
+class TestReadingAPrice:
+    def test_a_price_with_a_currency_sign_or_word_is_its_number(self):
+        assert corpus.parse_price("$316.96") == 316.96
+        assert corpus.parse_price("PLN 29.22") == 29.22
+        assert corpus.parse_price("CAD 2,872.98") == 2872.98
+
+    def test_no_price_is_none(self):
+        assert corpus.parse_price("—") is None
+        assert corpus.parse_price(None) is None
+
+
+class TestCountingTheVote:
+    def test_zeros_are_dropped_and_the_rest_kept_in_verdict_order(self):
+        assert corpus.vote_counts("0 BUY, 4 WAIT, 0 HOLD, 7 PASS, 1 SELL") == \
+            [("WAIT", 4), ("PASS", 7), ("SELL", 1)]
+
+    def test_a_count_in_an_aside_still_counts_in_its_place(self):
+        assert corpus.vote_counts("0 BUY, 0 HOLD, 5 PASS, 1 SELL (plus 6 WAIT)") == \
+            [("WAIT", 6), ("PASS", 5), ("SELL", 1)]
+
+    def test_names_in_brackets_and_a_trailing_fragment_are_ignored(self):
+        assert corpus.vote_counts("9 BUY, 3 WAIT (Burry, Jobs, Biologist), 0 HOLD, 0") == \
+            [("BUY", 9), ("WAIT", 3)]
+
+    def test_a_vote_written_with_pipes_reads_the_same(self):
+        assert corpus.vote_counts("4 PASS | 1 SELL | 6 WAIT") == \
+            [("WAIT", 6), ("PASS", 4), ("SELL", 1)]
+
+    def test_a_strong_buy_counts_as_a_buy(self):
+        assert corpus.vote_counts("2 STRONG BUY, 3 BUY, 7 HOLD") == [("BUY", 5), ("HOLD", 7)]
+
+    def test_no_vote_is_an_empty_count(self):
+        assert corpus.vote_counts("—") == []
+        assert corpus.vote_counts(None) == []
+
+
+def _priced(zone="$100–$120", price="$110.00"):
+    return {"buy_zone": zone, "price": price}
+
+
+class TestDistanceToTheBuyZone:
+    def test_a_price_inside_the_zone_is_in_it(self):
+        assert corpus.distance(_priced(), None) == \
+            {"price": 110.0, "live": False, "state": "in", "pct": 0.0}
+
+    def test_a_price_above_the_zone_is_measured_from_its_top(self):
+        d = corpus.distance(_priced(price="$132.00"), None)
+        assert d["state"] == "above" and round(d["pct"], 4) == 0.1
+
+    def test_a_price_below_the_zone_is_measured_from_its_bottom_and_is_negative(self):
+        d = corpus.distance(_priced(price="$90.00"), None)
+        assert d["state"] == "below" and round(d["pct"], 4) == -0.1
+
+    def test_a_live_price_replaces_the_run_day_one(self):
+        d = corpus.distance(_priced(), 125.0)
+        assert d["price"] == 125.0 and d["live"] is True and d["state"] == "above"
+
+    def test_a_live_price_three_times_off_is_another_unit_and_ignored(self):
+        """Yahoo quotes London in pence: £15.95 arrives as 1595."""
+        d = corpus.distance(_priced(price="$110.00"), 11000.0)
+        assert d["price"] == 110.0 and d["live"] is False and d["state"] == "in"
+        assert corpus.distance(_priced(price="$110.00"), 30.0)["live"] is False
+
+    def test_no_zone_still_gives_the_price_but_no_distance(self):
+        d = corpus.distance(_priced(zone="—"), 111.0)
+        assert d == {"price": 111.0, "live": True, "state": None, "pct": None}
+
+    def test_no_price_at_all_gives_no_distance(self):
+        d = corpus.distance(_priced(price="—"), None)
+        assert d == {"price": None, "live": False, "state": None, "pct": None}
+
+    def test_with_no_run_day_price_the_zone_vouches_for_the_live_units(self):
+        """VEEV's row has a zone but no price: the live quote is still worth showing."""
+        assert corpus.distance(_priced(price="—"), 150.0)["state"] == "above"
+        assert corpus.distance(_priced(price="—"), 15000.0)["live"] is False

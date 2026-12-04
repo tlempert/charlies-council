@@ -48,30 +48,6 @@ def status(path):
 
 
 DECISIONS = ("STRONG BUY", "BUY", "WAIT", "HOLD", "PASS", "SELL")
-SORT_KEYS = ("ticker", "decision", "date", "runs")
-_NEWEST_FIRST = ("date", "runs")
-_SORT_VALUES = {
-    "ticker": lambda row: row["ticker"].lower(),
-    "decision": lambda row: _rank(row["decision"]),
-    "date": lambda row: row["date"],
-    "runs": lambda row: row["runs"],
-}
-
-
-def sort_params(key, direction):
-    """What the query string asked to sort by, with anything unrecognised dropped."""
-    key = key if key in SORT_KEYS else "date"
-    if direction not in ("asc", "desc"):
-        direction = "desc" if key in _NEWEST_FIRST else "asc"
-    return key, direction
-
-
-def sort_rows(rows, key, direction):
-    """One column of the index, with the newest analysis breaking every tie."""
-    key, direction = sort_params(key, direction)
-    ordered = sorted(rows, key=lambda row: row["date"], reverse=True)
-    ordered.sort(key=_SORT_VALUES[key], reverse=direction == "desc")
-    return ordered
 
 
 def filter_rows(rows, decision):
@@ -81,8 +57,63 @@ def filter_rows(rows, decision):
     return [row for row in rows if row["decision"] == decision]
 
 
-def _rank(decision):
-    return DECISIONS.index(decision) if decision in DECISIONS else len(DECISIONS)
+# --- prices, zones, votes: free text the synthesist wrote, read as numbers ------
+
+_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+_VOTE = re.compile(r"(\d+)\s+(STRONG BUY|BUY|WAIT|HOLD|PASS|SELL)")
+VOTE_ORDER = ("BUY", "WAIT", "HOLD", "PASS", "SELL")
+#: A live quote further than this from the run's own price is in other units
+#: (Yahoo quotes London in pence), not a move.
+UNIT_GUARD = 3
+
+
+def _numbers(text):
+    return [float(n.replace(",", "")) for n in _NUMBER.findall(text or "")]
+
+
+def zone_bounds(buy_zone):
+    """The zone's low and high, from "$162–$215" or "PLN 16.38–PLN 38"; None if it has none."""
+    numbers = _numbers(buy_zone)
+    if not numbers:
+        return None
+    ends = (numbers[0], numbers[-1])
+    return min(ends), max(ends)                # PYPL's index row reads "$44–$11"
+
+
+def parse_price(text):
+    numbers = _numbers(text)
+    return numbers[0] if numbers else None
+
+
+def vote_counts(vote):
+    """How the twelve seats split, in verdict order, zeros dropped. A strong buy is a buy."""
+    counts = dict.fromkeys(VOTE_ORDER, 0)
+    for n, label in _VOTE.findall(vote or ""):
+        counts["BUY" if label == "STRONG BUY" else label] += int(n)
+    return [(label, n) for label, n in counts.items() if n]
+
+
+def distance(row, live_price):
+    """Where the price stands against the buy zone: in it, above it, or below it.
+
+    The live quote is trusted only near the run's own price — or, when the run
+    recorded none, near the zone — because a factor of a hundred is pence, not news."""
+    run_price = parse_price(row.get("price"))
+    bounds = zone_bounds(row.get("buy_zone"))
+    reference = run_price or (sum(bounds) / 2 if bounds else None)
+    live = bool(live_price and reference
+                and 1 / UNIT_GUARD <= live_price / reference <= UNIT_GUARD)
+    price = live_price if live else run_price
+    state = pct = None
+    if price and bounds:
+        lo, hi = bounds
+        if price > hi:
+            state, pct = "above", price / hi - 1
+        elif price < lo:
+            state, pct = "below", price / lo - 1
+        else:
+            state, pct = "in", 0.0
+    return {"price": price, "live": live, "state": state, "pct": pct}
 
 
 def _read(path):

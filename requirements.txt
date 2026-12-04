@@ -1,5 +1,6 @@
 tavily-python
 yfinance
+lxml
 pandas
 requests
 beautifulsoup4

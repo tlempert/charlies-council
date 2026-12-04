@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from collections import Counter, defaultdict
 from datetime import datetime
 
@@ -263,7 +264,8 @@ def parse_update(text: str, file_date: str | None = None) -> dict | None:
         block = json.loads(m.group(1))
     except ValueError:
         return None
-    if not isinstance(block, dict) or block.get('outcome') not in UPDATE_OUTCOMES:
+    if (not isinstance(block, dict) or not isinstance(block.get('outcome'), str)
+            or block['outcome'] not in UPDATE_OUTCOMES):
         return None
     for key in ('decision', 'buy_zone', 'price'):
         if not isinstance(block.get(key), (str, type(None))):
@@ -282,15 +284,28 @@ def _cell(value: str) -> str:
     return ' '.join(value.replace('|', '/').split())
 
 
+def _read_update(date: str, fname: str) -> dict | None:
+    """One update note as a block, or None. Everything that can go wrong with a
+    single note, from its filename date to its contents, stops here: a bad note
+    is skipped with a warning and must never take the whole index down."""
+    try:
+        datetime.strptime(date, '%Y-%m-%d')
+        with open(os.path.join(REPORTS_DIR, fname), encoding='utf-8') as f:
+            block = parse_update(f.read(), date)
+        return {**block, 'update_date': date} if block else None
+    except Exception as exc:
+        print(f"WARN: skipping update note {fname}: {exc!r}", file=sys.stderr)
+        return None
+
+
 def _latest_update(updates: list[tuple[str, str]], analysis_date: str) -> dict | None:
     """The newest readable update dated on or after the latest analysis."""
     for date, fname in sorted(updates, reverse=True):
         if date < analysis_date:
             break
-        with open(os.path.join(REPORTS_DIR, fname), encoding='utf-8') as f:
-            block = parse_update(f.read(), date)
+        block = _read_update(date, fname)
         if block:
-            return {**block, 'update_date': date}
+            return block
     return None
 
 

@@ -498,3 +498,34 @@ class TestOneBadUpdateNeverBreaksTheBuild:
         line = next(l for l in text.splitlines() if l.startswith("| [DELL]"))
         assert line.count("|") == 13
         assert "$1/$2 maybe" in line and "$3 / x" in line
+
+
+class TestSeveralBadNotesAcrossTickers:
+    def test_the_build_completes_and_each_bad_ticker_shows_its_analysis(
+            self, tmp_path, monkeypatch, capsys):
+        def analysis(decision):
+            return _analysis(decision)
+        good = _update(outcome="revised", decision="BUY")
+        files = {}
+        for ticker, decision in [("AAA", "WAIT"), ("BBB", "WAIT"), ("CCC", "WAIT"),
+                                 ("DDD", "WAIT"), ("GOOD", "WAIT")]:
+            files[f"{ticker}_Analysis_2026-08-01.md"] = analysis(decision)
+        files["AAA_Update_2026-12-04.md"] = _update(outcome=[])
+        files["BBB_Update_2026-09-31.md"] = _update(update_date="2026-09-31")
+        files["CCC_Update_2026-12-04.md"] = "```json update_verdict\n{\"outcome\": \"revised\"}\n```\n"
+        files["DDD_Update_2026-12-04.md"] = "```json update_verdict\n[1]\n```\n"
+        files["GOOD_Update_2026-12-04.md"] = good
+        for n, body in files.items():
+            (tmp_path / n).write_text(body, encoding="utf-8")
+        monkeypatch.setattr(build_corpus_index, "REPORTS_DIR", str(tmp_path))
+        build_corpus_index.main()
+        lines = (tmp_path / "CORPUS_INDEX.md").read_text(encoding="utf-8").splitlines()
+        row = {l.split("]")[0][3:]: [c.strip() for c in l.strip("|").split("|")]
+               for l in lines if l.startswith("| [")}
+        assert set(row) == {"AAA", "BBB", "CCC", "DDD", "GOOD"}
+        for ticker in ("AAA", "BBB", "CCC", "DDD"):
+            assert row[ticker][DECISION] == "**WAIT**" and row[ticker][ZONE] == "$162–$215"
+        for ticker in ("AAA", "BBB", "DDD"):
+            assert row[ticker][UPDATED] == ""
+        assert row["GOOD"][DECISION] == "**BUY**" and row["GOOD"][UPDATED] == "2026-12-04 revised"
+        assert "BBB_Update_2026-09-31.md" in capsys.readouterr().err

@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Re-mark a council ledger with fresh owner EPS and price, and decide in code
+whether the old verdict holds, is revised, or needs a full council rerun.
+
+    update_ledger.py decide DIR
+
+Reads DIR/old_ledger.json, inputs.json (owner_eps_new, price_new, cost_of_equity,
+unexplained_share, flags, pregate_fails), move.json (residual) and
+crosscheck.json (rung, outcome, owner_eps). Writes DIR/decision.json and prints
+`OUTCOME: <outcome>`. The model gathers facts; every threshold lives here.
+"""
+import copy
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from build_corpus_index import _fmt_money  # noqa: E402
+from pregate_check import VERDICTS  # noqa: E402,F401  (the vocabulary geometry_verdict understands)
+
+HOLDS_BAND = 0.05           # new ceiling within 5% of the old one
+HURDLE_GAP = 0.005          # cost of equity moved 50 bp off the ledger's hurdle
+EPS_MOVE = 0.30             # owner EPS moved more than 30%
+RESIDUAL_MOVE = 0.15        # price move left unexplained by the model...
+UNEXPLAINED_SHARE = 0.5     # ...when more than half of it is unexplained
+CROSSCHECK_EPS_GAP = 0.05   # independent owner EPS differs by more than 5%
+
+THESIS_VERDICTS = ("PASS", "SELL", "TOO UNCERTAIN", "STRONG BUY")   # an update never enters or leaves these
+ZONE_KEYS = ("floor", "ceiling", "central_value")
+
+
+def remark(ledger, owner_eps_new, price_new):
+    new = copy.deepcopy(ledger)
+    old_eps = ledger.get("owner_eps")
+    if old_eps and old_eps > 0 and owner_eps_new > 0:
+        ratio = owner_eps_new / old_eps
+        _scale(new, ratio)
+        for zone in (new.get("zones") or {}).values():
+            _scale(zone, ratio)
+    new["owner_eps"] = owner_eps_new
+    new["price"] = price_new
+    return new
+
+
+def _scale(d, ratio):
+    for k in ZONE_KEYS:
+        if isinstance(d.get(k), (int, float)):
+            d[k] = round(d[k] * ratio, 2)
+
+
+def geometry_verdict(old_verdict, price, ceiling, cap_pct):
+    """(verdict, position_pct, escalation_reason) from where the price sits against the ceiling."""
+    if old_verdict in THESIS_VERDICTS:
+        return old_verdict, None, f"{old_verdict} is a thesis verdict; only a full council moves it"
+    if old_verdict not in ("BUY", "WAIT", "HOLD"):
+        return old_verdict, None, f"unrecognised verdict {old_verdict!r}"
+    if price > ceiling:
+        return ("HOLD", None, None) if old_verdict == "HOLD" else ("WAIT", 0, None)
+    if cap_pct is None:
+        return old_verdict, None, "price is inside the zone but the ledger has no sizing cap to size a BUY"
+    return "BUY", cap_pct, None
+
+
+def _hurdle(ledger):
+    return ledger.get("hurdle_high") or ledger.get("hurdle_low")
+
+
+def escalations(old, new, facts):
+    reasons = []
+    old_eps, new_eps = old.get("owner_eps"), new.get("owner_eps")
+    if not (old_eps and old_eps > 0 and new_eps and new_eps > 0):
+        return [f"owner EPS must be positive to re-mark (old {old_eps}, new {new_eps})"]
+    coe, hurdle = facts.get("cost_of_equity"), _hurdle(old)
+    if coe is not None and hurdle is not None and round(abs(coe - hurdle), 6) > HURDLE_GAP:
+        reasons.append(f"cost of equity {coe:.2%} is more than {HURDLE_GAP:.1%} from the ledger hurdle {hurdle:.2%}")
+    move = new_eps / old_eps - 1
+    if round(abs(move), 6) > EPS_MOVE:
+        reasons.append(f"owner EPS moved {move:+.0%}")
+    if facts.get("residual_move", 0) > RESIDUAL_MOVE and facts.get("unexplained_share", 0) > UNEXPLAINED_SHARE:
+        reasons.append(f"residual move {facts['residual_move']:.0%} is {facts['unexplained_share']:.0%} unexplained")
+    reasons += list(facts.get("flags") or [])
+    cc = facts.get("crosscheck") or {}
+    if cc.get("rung") is not None and cc.get("owner_eps") and round(abs(cc["owner_eps"] / new_eps - 1), 6) > CROSSCHECK_EPS_GAP:
+        reasons.append(f"crosscheck owner EPS {cc['owner_eps']} differs from {new_eps} by more than {CROSSCHECK_EPS_GAP:.0%}")
+    reasons += list(facts.get("pregate_fails") or [])
+    return reasons
+
+
+def _num(v):
+    return f"{v:.2f}".rstrip("0").rstrip(".")
+
+
+def _zone(ledger):
+    sym = ledger.get("currency")
+    return f"{_fmt_money(sym, _num(ledger['floor']))}–{_fmt_money(sym, _num(ledger['ceiling']))}"
+
+
+def decide(old_ledger, owner_eps_new, price_new, facts):
+    new = remark(old_ledger, owner_eps_new, price_new)
+    reasons = escalations(old_ledger, new, facts)
+    old_verdict = old_ledger.get("verdict")
+    out = {"outcome": None, "decision": None, "buy_zone": None, "price": price_new, "prior_decision": old_verdict,
+           "prior_buy_zone": _zone(old_ledger), "reasons": reasons, "ledger": new}
+    if reasons:
+        out["outcome"] = "rerun"
+        return out
+    cap = (old_ledger.get("sizing_basis") or {}).get("cap_pct")
+    verdict, position, reason = geometry_verdict(old_verdict, price_new, new["ceiling"], cap)
+    if reason:
+        out.update(outcome="rerun", reasons=[reason])
+        return out
+    new["verdict"] = verdict
+    if position is not None:
+        new["position_pct"] = position
+    old_ceiling = old_ledger["ceiling"]
+    holds = verdict == old_verdict and old_ceiling and abs(new["ceiling"] / old_ceiling - 1) <= HOLDS_BAND
+    outcome = "holds" if holds else "revised"
+    cc = facts.get("crosscheck") or {}
+    if cc.get("rung") is None:
+        out["outcome"] = "unverified"
+        return out
+    if cc.get("outcome") != outcome:
+        out.update(outcome="rerun", reasons=[f"crosscheck outcome {cc.get('outcome')!r} differs from {outcome!r}"])
+        return out
+    out.update(outcome=outcome, decision=verdict, buy_zone=out["prior_buy_zone"] if holds else _zone(new))
+    return out
+
+
+def _load(d, name, default=None):
+    try:
+        with open(os.path.join(d, name), encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        if default is None:
+            raise
+        return default
+
+
+def main(argv):
+    if len(argv) != 3 or argv[1] != "decide":
+        print(__doc__)
+        return 2
+    d = argv[2]
+    inputs = _load(d, "inputs.json")
+    facts = {"cost_of_equity": inputs.get("cost_of_equity"),
+             "unexplained_share": inputs.get("unexplained_share", 0),
+             "flags": inputs.get("flags") or [], "pregate_fails": inputs.get("pregate_fails") or [],
+             "residual_move": _load(d, "move.json").get("residual", 0),
+             "crosscheck": _load(d, "crosscheck.json", {"rung": None})}
+    out = decide(_load(d, "old_ledger.json"), inputs["owner_eps_new"], inputs["price_new"], facts)
+    with open(os.path.join(d, "decision.json"), "w", encoding="utf-8") as f:
+        json.dump(out, f, indent=2, ensure_ascii=False)
+    print(f"OUTCOME: {out['outcome']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

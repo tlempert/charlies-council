@@ -47,10 +47,15 @@ def split(stock, market, sector):
             "residual": stock - (base or 0.0)}
 
 
-def _closes(ticker, since):
+def _history(ticker, since):
     import yfinance as yf
-    hist = yf.Ticker(ticker).history(start=since, end=date.today().isoformat(), auto_adjust=True)
-    return hist["Close"].dropna()
+    return yf.Ticker(ticker).history(start=since, end=date.today().isoformat(), auto_adjust=True)
+
+
+def _closes_or_exit(frame, ticker, since):
+    if "Close" not in frame or len(frame["Close"].dropna()) < 2:
+        raise SystemExit(f"price_move: no prices for {ticker} since {since}")
+    return frame["Close"].dropna()
 
 
 def _total(closes):
@@ -59,34 +64,42 @@ def _total(closes):
 
 def _benchmark_return(ticker, since):
     try:
-        closes = _closes(ticker, since)
+        frame = _history(ticker, since)
+        if "Close" not in frame:
+            return None
+        closes = frame["Close"].dropna()
         return _total(closes) if len(closes) >= 2 else None
     except Exception:
         return None
 
 
-def _earnings_moves(ticker, closes):
+def earnings_moves(closes, timestamps):
+    """Move across each announcement: last close before the date to first close after it.
+
+    Covers before-open and after-close reporters without relying on the
+    timestamp's time of day."""
+    sessions = [(i.date(), float(c)) for i, c in closes.items()]
+    moves = []
+    for d in sorted({t.date() for t in (timestamps or [])}):
+        before = [c for sd, c in sessions if sd < d]
+        after = [c for sd, c in sessions if sd > d]
+        if before and after:
+            moves.append({"date": str(d), "move": after[0] / before[-1] - 1})
+    return moves
+
+
+def _earnings_timestamps(ticker):
     import yfinance as yf
     try:
         dates = yf.Ticker(ticker).get_earnings_dates(limit=12)
+        return None if dates is None else list(dates.index)
     except Exception:
-        return []
-    moves = []
-    prev = closes.shift(1)
-    for ts in sorted(set(d.date() for d in dates.index)):
-        key = str(ts)
-        day = [i for i in closes.index if str(i.date()) == key]
-        if not day or prev[day[0]] != prev[day[0]]:  # not a trading day in window, or no prior close
-            continue
-        moves.append({"date": key, "move": float(closes[day[0]] / prev[day[0]] - 1)})
-    return moves
+        return None
 
 
 def decompose(ticker, since):
     import yfinance as yf
-    closes = _closes(ticker, since)
-    if len(closes) < 2:
-        raise SystemExit(f"price_move: no prices for {ticker} since {since}")
+    closes = _closes_or_exit(_history(ticker, since), ticker, since)
     try:
         sector = yf.Ticker(ticker).info.get("sector")
     except Exception:
@@ -96,7 +109,7 @@ def decompose(ticker, since):
     sector_ret = _benchmark_return(used[1], since) if len(used) > 1 else None
     out = split(_total(closes), market, sector_ret)
     out.update({"benchmarks": used, "since": since,
-                "earnings_moves": _earnings_moves(ticker, closes)})
+                "earnings_moves": earnings_moves(closes, _earnings_timestamps(ticker))})
     return out
 
 

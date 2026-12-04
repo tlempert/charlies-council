@@ -28,13 +28,14 @@ outcome, zone, verdict or reasons.
 
 ## Step 1 — Find the report and its ledger
 
-No ticker → print `ERROR: no ticker` and stop.
+No ticker, or one with characters outside `A-Z 0-9 . -` once upper-cased → print `ERROR: bad ticker`
+and stop. `{TICKER}` below is the upper-cased ticker.
 
 ```bash
-cd /Users/tallempert/src-tal/investor && D=/tmp/council_update/{TICKER} && rm -rf $D && mkdir -p $D && ./venv/bin/python3 - {TICKER} $D <<'PY'
-import json, os, sys
+cd /Users/tallempert/src-tal/investor && T=$(echo '{TICKER}' | tr a-z A-Z) && [[ "$T" =~ ^[A-Z0-9.-]+$ ]] && D=/tmp/council_update/$T && rm -rf $D && mkdir -p $D && ./venv/bin/python3 - $T $D <<'PY'
+import json, os, re, sys
 sys.path.insert(0, 'scripts')
-from build_corpus_index import REPORTS_DIR, FILE_PATTERN, parse_verdict
+from build_corpus_index import REPORTS_DIR, FILE_PATTERN, CUR, parse_verdict
 from pregate_check import ledger_from
 t, d = sys.argv[1], sys.argv[2]
 notes = sorted(f for f in os.listdir(REPORTS_DIR) if (m := FILE_PATTERN.match(f)) and m['ticker'] == t)
@@ -48,14 +49,21 @@ meta = {'note': note, 'analysis_date': FILE_PATTERN.match(note)['date'], 'path':
         'prior_decision': None if v['decision'] == '—' else v['decision'],
         'prior_buy_zone': None if v['buy_zone'] == '—' else v['buy_zone']}
 json.dump(meta, open(f'{d}/meta.json', 'w'), indent=2)
-if ledger:
-    json.dump(ledger, open(f'{d}/old_ledger.json', 'w'), indent=2)
 print(note, meta['analysis_date'], 'PATH', 'L' if ledger else 'T', meta['prior_decision'], meta['prior_buy_zone'])
+if ledger:
+    if not ledger.get('currency'):   # most ledgers carry none; the note's own zone/price symbol is the truth
+        syms = re.findall(CUR, f"{v['buy_zone']} {v['price']}")
+        ledger['currency'] = next((c for c in syms if c != '$'), '$')
+    json.dump(ledger, open(f'{d}/old_ledger.json', 'w'), indent=2)
+    print('CURRENCY', ledger['currency'], 'PRICE', ledger.get('price'), 'SHARES_M', ledger.get('shares_m'))
+    print('OWNER_EPS', ledger.get('owner_eps'), '=', ledger.get('owner_eps_source'))
+    print('INPUTS', [i.get('name', i) if isinstance(i, dict) else i for i in (ledger.get('inputs') or [])])
 PY
 ```
 
 `NO ANALYSIS NOTE` → report that the ticker needs `/analyze-company`, write nothing, stop.
-`{DATE}` below is the analysis date printed here.
+`{DATE}` below is the analysis date printed here. Path L: `OWNER_EPS` names the line items
+Step 3's `facts.md` must carry fresh figures for.
 
 ## Step 2 — Build the dossier (both paths)
 
@@ -67,7 +75,7 @@ open(sys.argv[2], 'w').write(build_initial_dossier(normalize_ticker(sys.argv[1])
 " {TICKER} $D/dossier.txt > $D/dossier_build.log 2>&1; wc -c $D/dossier.txt; grep -c "DATA WARNING" $D/dossier.txt; grep -E "COST OF EQUITY \(beta 1\)|10-year:" $D/dossier.txt
 ```
 
-Build error or a non-zero DATA WARNING count → report it, write no note, stop. A dotted US class ticker (BRK.A) needs the dash form (BRK-A): rerun with it.
+Give this call `timeout` 600000. Build error or a non-zero DATA WARNING count → report it, write no note, stop. A dotted US class ticker (BRK.A) needs the dash form (BRK-A): rerun with it.
 
 ## Step 3 — What changed since {DATE} (both paths)
 
@@ -111,8 +119,9 @@ PY
 
 Write `$D/facts.md` with the Write tool, one fact per line, each dated on or after {DATE}:
 `- [SEC|COMPANY|MEDIA <form or source> <YYYY-MM-DD>] <fact> (<url>)`. Include every figure the
-old `owner_eps_source` formula needs (Path L), and every event below that occurred. Nothing
-undated, nothing from memory.
+old `owner_eps_source` formula needs (Path L), and every event below that occurred. Facts only:
+nothing undated, nothing from memory, no assessment, no mention of the council's risks or verdict —
+judgments belong in `inputs.json` `flags`.
 
 ## Path T — the report has no ledger (triage, then maybe a full run)
 
@@ -140,12 +149,15 @@ Go to Step 5.
 cd /Users/tallempert/src-tal/investor && D=/tmp/council_update/{TICKER} && ./venv/bin/python3 -c "
 import sys, yfinance as yf
 from modules.tools import normalize_ticker
-print('PRICE', round(float(yf.Ticker(normalize_ticker(sys.argv[1])).history(period='5d')['Close'].dropna().iloc[-1]), 2))
-" {TICKER}; ./venv/bin/python3 scripts/price_move.py $(./venv/bin/python3 -c "from modules.tools import normalize_ticker;print(normalize_ticker('{TICKER}'))") {DATE} > $D/move.json 2> $D/move.err; cat $D/move.json; ./venv/bin/python3 -c "import json;l=json.load(open('$D/old_ledger.json'));print({k:l.get(k) for k in ('price','currency','shares_m','owner_eps','owner_eps_source','hurdle_low','hurdle_high','discount_rate','risk_free','floor','ceiling','central_value','verdict')})"
+fi = yf.Ticker(normalize_ticker(sys.argv[1])).fast_info
+px, cur = float(fi['last_price']), fi['currency']
+print('LIVE', round(px, 2), cur, '-> PRICE', round(px / 100 if cur in ('GBp', 'GBX', 'ZAc', 'ILA') else px, 2))
+" {TICKER}; ./venv/bin/python3 scripts/price_move.py $(./venv/bin/python3 -c "from modules.tools import normalize_ticker;print(normalize_ticker('{TICKER}'))") {DATE} > $D/move.json 2> $D/move.err; cat $D/move.json; ./venv/bin/python3 -c "import json;l=json.load(open('$D/old_ledger.json'));print({k:l.get(k) for k in ('price','currency','shares_m','owner_eps','hurdle_low','hurdle_high','discount_rate','risk_free','floor','ceiling','central_value','verdict')})"
 ```
 
-`move.json` empty → read `$D/move.err`, report, stop. If live and ledger price differ ~100× it
-is pence vs pounds: convert the live price to the ledger's unit.
+`move.json` empty → read `$D/move.err`, report, stop. `PRICE` is in major units: Yahoo quotes
+London names in pence (`GBp`), ledgers in pounds. If `PRICE` and the ledger price still differ
+~100×, the ledger is the odd one out — report it and stop; never mix pence and pounds.
 
 **4b. The council's named risks** (the note is 100–200 KB; never read it whole):
 
@@ -175,7 +187,7 @@ Read `$D/old_risks.md` (Read tool). Zero sections → `grep -n -i "risk\|tripwir
   since {DATE} → the old `owner_eps`.
 - `owner_eps_arithmetic`: the formula with every number and its `facts.md` tag, ending `= <value>`;
   or "no filed figures since {DATE}; old owner_eps stands".
-- `price_new`: the live price from 4a.
+- `price_new`: `PRICE` from 4a.
 - `cost_of_equity`: the dossier's `LOCAL (...) COST OF EQUITY (beta 1)` line, else its
   `USD COST OF EQUITY (beta 1)` line, as a decimal (9.1% → 0.091); null if neither exists.
 - `risk_free`: the dossier's 10-year line for the same currency as that cost of equity (`{CUR} 10-year`
@@ -193,10 +205,17 @@ Read `$D/old_risks.md` (Read tool). Zero sections → `grep -n -i "risk\|tripwir
 cd /Users/tallempert/src-tal/investor && D=/tmp/council_update/{TICKER} && ./venv/bin/python3 scripts/crosscheck.py $D > $D/crosscheck.log 2>&1; cat $D/crosscheck.json
 ```
 
-Give this call `timeout` 600000. If it is moved to the background, wait for it in the foreground —
-`until [ -s /tmp/council_update/{TICKER}/crosscheck.json ]; do sleep 20; done` with `timeout`
-600000, repeated until the file exists — and **never end your turn while it runs, never start a
-second one**. `{"rung": null}` is a valid answer (every checker down).
+**`facts.md` and `inputs.json` are final once this starts.** Never edit them, and never re-run
+decide, after reading `crosscheck.json`: a disagreement is the answer, not something to fix.
+
+Give this call `timeout` 600000. If it is moved to the background, wait in the foreground (also
+`timeout` 600000, repeated while it runs) — **never end your turn while it runs, never start a second one**:
+
+```bash
+D=/tmp/council_update/{TICKER}; while pgrep -f "crosscheck.py $D" >/dev/null && [ ! -s $D/crosscheck.json ]; do sleep 20; done; [ -s $D/crosscheck.json ] || echo '{"rung": null}' > $D/crosscheck.json; cat $D/crosscheck.json
+```
+
+A process that died without writing gets `{"rung": null}`, which decide turns into `unverified`.
 
 **4e. Decide.**
 
@@ -279,5 +298,5 @@ A `WARN: skipping update note {TICKER}_Update_…` line means the index rejected
 ## Step 6 — Report
 
 Print: the outcome; prior → new decision and buy zone (or "the report stands" for
-`rerun`/`triaged_no`/`unverified`); price; the cross-check rung (or none for Path T); the note's
+`rerun`/`triaged_no`/`unverified`); Path L only: the price and the cross-check rung; the note's
 full path. Done.

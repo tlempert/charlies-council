@@ -102,6 +102,38 @@ def test_hurdle_falls_back_to_discount_rate():
     assert ul.decide(led, 15.19, 316.0, facts(cost_of_equity=0.1049))["outcome"] != "rerun"
 
 
+def test_fresh_base_cost_of_equity_below_the_councils_hurdle_never_escalates():
+    zts = {**DELL, "hurdle_low": 0.1015, "hurdle_high": 0.1015}
+    assert ul.decide(zts, 15.19, 316.0, facts(cost_of_equity=0.0946))["outcome"] != "rerun"
+
+
+def test_cost_of_equity_above_the_hurdle_by_more_than_the_gap_escalates():
+    out = ul.decide(DELL, 15.19, 316.0, facts(cost_of_equity=0.107))
+    assert out["outcome"] == "rerun" and "cost of equity" in " ".join(out["reasons"])
+
+
+@pytest.mark.parametrize("fresh,escalates", [(0.048, True), (0.045, False), (0.035, True)])
+def test_risk_free_move_beyond_the_gap_escalates_in_either_direction(fresh, escalates):
+    led = {**DELL, "risk_free": 0.042}
+    out = ul.decide(led, 15.19, 316.0, facts(risk_free=fresh, cost_of_equity=0.0946))
+    assert (out["outcome"] == "rerun") is escalates
+    if escalates:
+        assert "risk-free" in " ".join(out["reasons"])
+
+
+def test_risk_free_rule_replaces_the_cost_of_equity_rule_when_both_are_known():
+    led = {**DELL, "risk_free": 0.042}
+    assert ul.decide(led, 15.19, 316.0, facts(risk_free=0.042, cost_of_equity=0.12))["outcome"] != "rerun"
+
+
+def test_cli_reads_risk_free_from_inputs(tmp_path):
+    (tmp_path / "old_ledger.json").write_text(json.dumps({**DELL, "risk_free": 0.042}))
+    (tmp_path / "inputs.json").write_text(json.dumps({"owner_eps_new": 15.19, "price_new": 316.0, "risk_free": 0.05}))
+    (tmp_path / "move.json").write_text(json.dumps({"residual": 0}))
+    r = subprocess.run([sys.executable, _SCRIPT, "decide", str(tmp_path)], capture_output=True, text=True)
+    assert r.stdout.strip() == "OUTCOME: rerun", r.stderr
+
+
 def test_remark_drops_required_growth_block():
     assert "required_growth" not in ul.remark({**DELL, "required_growth": {"rows": []}}, 16.0, 300.0)
 

@@ -4,7 +4,7 @@ whether the old verdict holds, is revised, or needs a full council rerun.
 
     update_ledger.py decide DIR
 
-Reads DIR/old_ledger.json, inputs.json (owner_eps_new, price_new, cost_of_equity,
+Reads DIR/old_ledger.json, inputs.json (owner_eps_new, price_new, cost_of_equity, risk_free,
 unexplained_share, flags, pregate_fails), move.json (residual) and
 crosscheck.json (rung, outcome, owner_eps). Writes DIR/decision.json and prints
 `OUTCOME: <outcome>`. The model gathers facts; every threshold lives here.
@@ -74,14 +74,27 @@ def _hurdle(ledger):
     return ledger.get("hurdle_high") or ledger.get("hurdle_low") or ledger.get("discount_rate")
 
 
+def _rate_escalation(old, facts):
+    """Rates moved past what scaling the ledger can absorb. The risk-free rate is the
+    like-for-like comparison; a fresh base cost of equity is only a floor-check against
+    the council's hurdle, which sits deliberately above base."""
+    fresh_rf, old_rf = facts.get("risk_free"), old.get("risk_free")
+    if fresh_rf is not None and old_rf is not None:
+        if round(abs(fresh_rf - old_rf), 6) > HURDLE_GAP:
+            return [f"risk-free rate moved from {old_rf:.2%} to {fresh_rf:.2%}"]
+        return []
+    coe, hurdle = facts.get("cost_of_equity"), _hurdle(old)
+    if coe is not None and hurdle is not None and round(coe - hurdle, 6) > HURDLE_GAP:
+        return [f"cost of equity {coe:.2%} is more than {HURDLE_GAP:.1%} above the ledger hurdle {hurdle:.2%}"]
+    return []
+
+
 def escalations(old, new, facts):
     reasons = []
     old_eps, new_eps = old.get("owner_eps"), new.get("owner_eps")
     if not (old_eps and old_eps > 0 and new_eps and new_eps > 0):
         return [f"owner EPS must be positive to re-mark (old {old_eps}, new {new_eps})"]
-    coe, hurdle = facts.get("cost_of_equity"), _hurdle(old)
-    if coe is not None and hurdle is not None and round(abs(coe - hurdle), 6) > HURDLE_GAP:
-        reasons.append(f"cost of equity {coe:.2%} is more than {HURDLE_GAP:.1%} from the ledger hurdle {hurdle:.2%}")
+    reasons += _rate_escalation(old, facts)
     move = new_eps / old_eps - 1
     if round(abs(move), 6) > EPS_MOVE:
         reasons.append(f"owner EPS moved {move:+.0%}")
@@ -158,7 +171,7 @@ def main(argv):
         return 2
     d = argv[2]
     inputs = _load(d, "inputs.json")
-    facts = {"cost_of_equity": inputs.get("cost_of_equity"),
+    facts = {"cost_of_equity": inputs.get("cost_of_equity"), "risk_free": inputs.get("risk_free"),
              "unexplained_share": inputs.get("unexplained_share", 0),
              "flags": inputs.get("flags") or [], "pregate_fails": inputs.get("pregate_fails") or [],
              "residual_move": _load(d, "move.json").get("residual", 0),

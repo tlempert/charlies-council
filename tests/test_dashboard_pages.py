@@ -1431,3 +1431,154 @@ class TestStaleVerdicts:
         client.config["corpus_index"] = str(index)
         body = client.get("/")[1]
         assert folded(body, "refresh", "") is None and "Worth a fresh look" not in body
+
+
+UPDATED_CORPUS = (
+    "**Last updated:** 2026-12-04\n\n"
+    "| Ticker | Held | Decision | Δ vs Prior | Buy Zone | Price @ Analysis | Conv. | Council Vote | Date | Updated | Runs | Stale |\n"
+    "|---|---|---|---|---|---|---|---|---|---|---|---|\n"
+    "| [OLD](OLD.md) |  | **BUY** | NEW | $100–$120 | $110 | High | 12 BUY | 2026-06-21 | 2026-11-30 holds | 1 | ⚠️ |\n"
+    "| [NOPE](NOPE.md) |  | **BUY** | NEW | $100–$120 | $110 | High | 12 BUY | 2026-06-21 | 2026-12-01 triaged_no | 1 | ⚠️ |\n")
+
+
+def write_update_note(folder, ticker, block, day=None):
+    folder.mkdir(parents=True, exist_ok=True)
+    note = folder / f"{ticker}_Update_{day or time.strftime('%Y-%m-%d')}.md"
+    note.write_text(f"# {ticker} update\n\nThe zone still holds.\n\n"
+                    f"```json update_verdict\n{json.dumps(block)}\n```\n", encoding="utf-8")
+    return note
+
+
+class TestTheUpdateFlow:
+    """An Update re-checks a stale report; its page says what it concluded, not how."""
+
+    @pytest.fixture
+    def updated(self, client, tmp_path):
+        index = tmp_path / "CORPUS_INDEX.md"
+        index.write_text(UPDATED_CORPUS, encoding="utf-8")
+        client.config["corpus_index"] = str(index)
+        return client
+
+    @pytest.fixture
+    def reports(self, client, tmp_path):
+        folder = tmp_path / "reports"
+        client.config["reports_dir"] = str(folder)
+        return folder
+
+    def finished_update(self, store, ticker="ACN"):
+        job_id = store.enqueue_update(ticker)
+        store.mark_running(job_id, "sess-u")
+        started_on(store, job_id, "2026-01-01")
+        store.finish(job_id, "done")
+        return job_id
+
+    def box(self, body):
+        start = body.index("<details id=refresh")
+        return body[start:body.index("</details>", start)]
+
+    def test_fresh_look_offers_update_next_to_rerun(self, client, tmp_path):
+        index = tmp_path / "CORPUS_INDEX.md"
+        index.write_text(STALE_CORPUS, encoding="utf-8")
+        client.config["corpus_index"] = str(index)
+        box = self.box(client.get("/")[1])
+        rerun = box.index('<input type=hidden name=ticker value="OLD"><button>Re-run</button>')
+        update = box.index('<form class=inline method="post" action="/updates">'
+                           '<input type=hidden name=ticker value="OLD"><button>Update</button></form>')
+        assert rerun < update
+
+    def test_post_updates_enqueues_and_redirects(self, client, store):
+        status, _ = client.post("/updates", {"ticker": "acn"})
+        job = store.list_jobs()[0]
+        assert status == 303 and client.location == f"/jobs/{job['id']}"
+        assert (job["ticker"], job["kind"]) == ("ACN", "update")
+
+    def test_a_bad_ticker_for_update_comes_back_with_the_reason(self, client, store):
+        client.post("/updates", {"ticker": "not a ticker"})
+        assert store.list_jobs() == []
+        assert client.location.startswith("/?error=")
+
+    def test_done_update_page_shows_outcome_and_zone_change(self, client, store, reports):
+        job_id = self.finished_update(store)
+        write_update_note(reports, "ACN", {
+            "outcome": "revised", "decision": "WAIT", "buy_zone": "$130–$170", "price": "$181.35",
+            "prior_decision": "BUY", "prior_buy_zone": "$145–$193",
+            "reasons": ["owner EPS fell 12%", "rates rose"], "cross_check": "codex-sol", "path": "ledger"})
+        body = client.get(f"/jobs/{job_id}")[1]
+        card = body[body.index("<div class=card>"):]
+        assert "<h1>ACN update" in body
+        assert "<span class=d-wait>WAIT</span> <span class=muted>revised</span>" in card
+        assert "<span class=d-buy>BUY</span> → <span class=d-wait>WAIT</span>" in card
+        assert "$145–$193 → $130–$170" in card and "$181.35" in card
+        assert "<li>owner EPS fell 12%</li>" in card and "<li>rates rose</li>" in card
+        assert "cross-checked by codex-sol" in card
+        assert f'href="/jobs/{job_id}/update">Update note</a>' in card
+        assert "Full run queued" not in card
+        for machinery in ("<details id=pipeline", "Continue run", "Verdict →", "<details id=questions"):
+            assert machinery not in body
+
+    def test_a_holding_update_says_the_verdict_and_zone_hold(self, client, store, reports):
+        job_id = self.finished_update(store)
+        write_update_note(reports, "ACN", {"outcome": "holds", "decision": "BUY", "buy_zone": "$145–$193",
+                                           "price": "$170", "reasons": [], "cross_check": None})
+        card = client.get(f"/jobs/{job_id}")[1]
+        assert "verdict and zone hold" in card and "<span class=d-buy>BUY</span>" in card
+        assert "not cross-checked" in card
+
+    def test_the_update_note_is_served_as_text(self, client, store, reports):
+        job_id = self.finished_update(store)
+        write_update_note(reports, "ACN", {"outcome": "unverified"})
+        status, body = client.get(f"/jobs/{job_id}/update")
+        assert status == 200 and "The zone still holds." in body
+
+    def test_rerun_update_links_the_queued_analysis(self, client, store, reports):
+        job_id = self.finished_update(store)
+        analysis = store.enqueue("ACN")
+        store.set_followed_by(job_id, analysis)
+        write_update_note(reports, "ACN", {"outcome": "rerun", "reasons": ["the moat thesis broke"],
+                                           "cross_check": None, "path": "triage"})
+        card = client.get(f"/jobs/{job_id}")[1]
+        assert f'href="/jobs/{analysis}">Full run queued →</a>' in card
+        assert "<li>the moat thesis broke</li>" in card
+
+    def test_a_done_update_with_no_note_shows_its_error(self, client, store, reports):
+        job_id = store.enqueue_update("ACN")
+        store.mark_running(job_id, "sess-u")
+        store.finish(job_id, "failed", error="no update verdict")
+        body = client.get(f"/jobs/{job_id}")[1]
+        assert "<div class=err>no update verdict</div>" in body and "<div class=card>" not in body
+
+    def test_a_running_update_shows_no_step_bar_even_with_a_manifest_on_disk(
+            self, client, store, council_root):
+        job_id = store.enqueue_update("ADBE")
+        store.mark_running(job_id, "sess-u")
+        page_ = client.get(f"/jobs/{job_id}")[1]
+        assert "<ol class=track>" not in page_ and "Cancel run" in page_ and "status.json" in page_
+        for path in ("/", "/runs"):
+            body = client.get(path)[1]
+            assert "ADBE update" in body and "<span class=bar>" not in body
+        status = json.loads(client.get(f"/jobs/{job_id}/status.json")[1])
+        assert status["steps"] == [] and status["workers"] == []
+
+    def test_the_run_history_labels_an_update(self, client, store):
+        self.finished_update(store)
+        assert "<b>ACN update</b>" in client.get("/runs")[1]
+
+    def test_a_finished_analysis_card_offers_an_update(self, client, store):
+        job_id = store.enqueue("ACN")
+        store.mark_running(job_id, "sess-1")
+        store.finish(job_id, "done", report_url="https://example.test/ACN.html")
+        body = client.get(f"/jobs/{job_id}")[1]
+        card = body[body.index("<div class=card>"):body.index("</div>", body.index("class=actions"))]
+        assert 'action="/updates"><input type=hidden name=ticker value="ACN"><button>Update</button>' in card
+
+    def test_triaged_no_leaves_fresh_look_box(self, updated):
+        box = self.box(updated.get("/")[1])
+        assert "investor-reports/OLD.html" in box
+        assert "investor-reports/NOPE.html" not in box
+
+    def test_watchlist_row_shows_updated_date(self, updated):
+        body = updated.get("/")[1]
+        watchlist = body[body.index("<details id=analyzed"):]
+        assert "updated 2026-11-30 (holds)" in watchlist
+        assert "updated 2026-12-01 (triaged_no)" in watchlist
+        assert "updated 2026-11-30 (holds)" in self.box(body)

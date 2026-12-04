@@ -16,7 +16,9 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import corpus, prices, progress, runner, store as store_mod
+from pathlib import Path
+
+from . import corpus, prices, progress, runner, store as store_mod, updates
 
 DEFAULT_PORT = 8787
 COOKIE_NAME = "council"
@@ -411,10 +413,10 @@ def _running_strip(jobs):
     for job in jobs:
         if job["state"] not in ("running", "queued"):
             continue
-        label = f"Find candidates: {job['ticker']}" if job["kind"] == "discover" else job["ticker"]
+        label = _job_label(job)
         if job["state"] == "queued":
             status = "<span class=muted>queued</span>"
-        elif job["kind"] == "discover":
+        elif not _is_analysis(job):
             status = f"running <span class=muted>{_ago(elapsed_of(job))}</span>"
         else:
             bar, step = _live_bar(job["ticker"])
@@ -427,9 +429,8 @@ def _running_strip(jobs):
 def _run_row(store, job):
     """One line per run: a scan says what it is hunting, an analysis says where it is,
     and a measured run what it took."""
-    discover = job["kind"] == "discover"
-    label = f"Find candidates: {job['ticker']}" if discover else job["ticker"]
-    cell = "" if discover else " class=nw"
+    label = _job_label(job)
+    cell = "" if job["kind"] == "discover" else " class=nw"
     m = store.get_metrics(job["id"]) or {}
     cost = "" if m.get("cost_usd") is None else "$%.2f" % m["cost_usd"]
     fallbacks = len(m.get("fallbacks") or []) if m else ""
@@ -443,6 +444,17 @@ def _run_row(store, job):
 _STEP_LABELS = dict(progress.STEPS)
 
 
+def _is_analysis(job):
+    """Only an analysis has a pipeline; the ticker's manifest is never a scan's or an update's."""
+    return job["kind"] not in ("discover", "update")
+
+
+def _job_label(job):
+    if job["kind"] == "discover":
+        return f"Find candidates: {job['ticker']}"
+    return f"{job['ticker']} update" if job["kind"] == "update" else job["ticker"]
+
+
 def _live_bar(ticker):
     """The eleven segments of a run in flight, and the step it is on."""
     manifest = progress.read_manifest(ticker)
@@ -453,7 +465,7 @@ def _live_bar(ticker):
 
 def _run_progress(store, job):
     """A live analysis shows its eleven segments; a finished one shows its verdict."""
-    if job["kind"] == "discover":
+    if not _is_analysis(job):
         return ""
     if job["state"] not in ("running", "queued"):
         stopped = stopped_step(store, job)
@@ -549,7 +561,7 @@ def _prices_note(fetched_at):
 def _refresh_section(rows, far):
     """Old verdicts that would be bought today: the ones a fresh run could change most."""
     due = [r for r in rows if r["stale"] and r["decision"] in _REFRESH_DECISIONS
-           and _price_band(far[r["ticker"]]) == 0]
+           and _price_band(far[r["ticker"]]) == 0 and not r["updated"].endswith(" triaged_no")]
     if not due:
         return ""
     items = "".join(_refresh_item(r, far[r["ticker"]])
@@ -567,12 +579,27 @@ def _refresh_item(r, far):
             f'<a href="{e(runner.REPORT_BASE)}/{e(urllib.parse.quote(r["ticker"]))}.html">'
             f"<b>{e(r['ticker'])}</b></a> {verdict(r['decision'])}{conviction}</span>"
             f"{_distance_badge(far)}</div>"
-            f"<div class=l2><span class=grow>{e(r['date'])}{age}</span>{_rerun_form(r['ticker'])}</div></div>")
+            f"<div class=l2><span class=grow>{e(r['date'])}{age}{_updated_fact(r, ' · ')}</span>"
+            f"{_rerun_form(r['ticker'])} {_update_form(r['ticker'])}</div></div>")
 
 
 def _rerun_form(ticker):
     return (f'<form class=inline method="post" action="/jobs">'
             f'<input type=hidden name=ticker value="{e(ticker)}"><button>Re-run</button></form>')
+
+
+def _update_form(ticker):
+    """A re-check of the latest report: cheaper than a re-run, and it says when one is needed."""
+    return (f'<form class=inline method="post" action="/updates">'
+            f'<input type=hidden name=ticker value="{e(ticker)}"><button>Update</button></form>')
+
+
+def _updated_fact(r, prefix=""):
+    """`updated 2026-11-30 (holds)` for a row an update has re-checked; nothing otherwise."""
+    if not r["updated"]:
+        return ""
+    day, _, outcome = r["updated"].partition(" ")
+    return f"{prefix}updated {e(day)}" + (f" ({e(outcome)})" if outcome else "")
 
 
 def _best_key(r, d):
@@ -628,7 +655,7 @@ def _watch_item(r, far):
     held = '<span class=held title="Held in portfolio"></span>' if r["held"] else ""
     conviction = f' <span class=muted>{e(r["conviction"])}</span>' if r["conviction"] not in ("", "—") else ""
     stale = " stale" if r["stale"] else ""
-    facts = [f"zone {e(r['buy_zone'])}", _price_fact(r, far), e(r["date"]) + stale]
+    facts = [f"zone {e(r['buy_zone'])}", _price_fact(r, far), e(r["date"]) + stale, _updated_fact(r)]
     return ("<div class=wl><div class=l1><span class=grow>" + held +
             f'<a href="{e(runner.REPORT_BASE)}/{e(urllib.parse.quote(r["ticker"]))}.html">'
             f"<b>{e(r['ticker'])}</b></a>{_memo_link(r['ticker'])} {verdict(r['decision'])}{conviction}"
@@ -731,7 +758,7 @@ def stopped_step(store, job):
     did, and what it said was recorded when the job settled. The manifest itself
     is no evidence by now: /tmp gets cleaned, and a later run of the ticker
     replaces it. A run that stopped short has no report to show."""
-    if job["kind"] == "discover" or job["state"] not in ("done", "failed") or not job["session_id"]:
+    if not _is_analysis(job) or job["state"] not in ("done", "failed") or not job["session_id"]:
         return None
     return (store.get_metrics(job["id"]) or {}).get("stopped_at")
 
@@ -743,7 +770,9 @@ def can_continue(store, job):
             and progress.read_manifest(job["ticker"]) is not None)
 
 
-def job_page(store, job, corpus_path=None):
+def job_page(store, job, corpus_path=None, reports_dir=None):
+    if job["kind"] == "update":
+        return _update_page(store, job, reports_dir)
     discover = job["kind"] == "discover"
     # A later run of the ticker has replaced the manifest: none of it is this job's.
     snapshot = None if discover or store.superseded(job["id"]) else progress.snapshot(job["ticker"])
@@ -839,11 +868,80 @@ def _verdict_card(store, job, corpus_path):
                      + " · ".join(f"{n} {label}" for label, n in counts) + "</p>")
     if job["report_url"]:
         memo = runner.memo_url(job["ticker"], since=store_mod.first_start(job))
-        card += (f'<p class=actions><a class=btn href="{e(job["report_url"])}">Report</a>'
-                 + (f'<a class=btn href="{e(memo)}">Memo</a>' if memo else "") + "</p>")
+        card += (f'<div class=actions><a class=btn href="{e(job["report_url"])}">Report</a>'
+                 + (f'<a class=btn href="{e(memo)}">Memo</a>' if memo else ""))
     else:
-        card += f'<p class=actions><a class=btn href="/jobs/{e(job["id"])}/verdict">Verdict</a></p>'
-    return card + "</div>"
+        card += f'<div class=actions><a class=btn href="/jobs/{e(job["id"])}/verdict">Verdict</a>'
+    # A div, not a p: a form may not sit inside a paragraph.
+    return card + _update_form(job["ticker"]) + "</div></div>"
+
+
+#: What each update outcome says, as the card's headline.
+_UPDATE_HEADLINES = {"holds": "holds", "revised": "revised", "rerun": "Full run needed",
+                     "triaged_no": "Not worth a run now",
+                     "unverified": "Unverified — the report stands"}
+
+
+def _update_page(store, job, reports_dir=None):
+    """A re-check answers with its outcome; it has no pipeline, seats or session to show."""
+    label = _job_label(job)
+    active = job["state"] in ("running", "queued")
+    found = updates.latest(job["ticker"], store_mod.first_start(job), reports_dir) \
+        if job["state"] == "done" else None
+    if found:
+        head = (f"<h1>{e(label)} <span class=muted>finished {_day(job['finished_at'])} · "
+                f"{_ago(elapsed_of(job))}</span></h1>" + _update_card(job, found))
+    else:
+        head = (f"<h1>{e(label)} <span class=muted>{e(job['state'])}</span></h1>"
+                f"<p class=muted>elapsed <span id=elapsed>{_ago(elapsed_of(job))}</span></p>")
+    if job["error"]:
+        head += f"<div class=err>{e(job['error'])}</div>"
+    if active:
+        head += (f'<form method="post" action="/jobs/{e(job["id"])}/cancel" style="margin:.5rem 0">'
+                 "<button>Cancel run</button></form>")
+    return page(f"{label} — council",
+                head + (POLL_JS.replace("@STATE@", job["state"]) if active else ""), tab="/runs")
+
+
+def _update_card(job, found):
+    outcome = found.get("outcome")
+    decision, zone = found.get("decision"), found.get("buy_zone")
+    headline = e(_UPDATE_HEADLINES.get(outcome, outcome))
+    card = "<div class=card><p class=big>" + (
+        f"{verdict(decision)} <span class=muted>{headline}</span>" if decision else headline) + "</p>"
+    if outcome == "holds":
+        card += "<p class=muted>verdict and zone hold</p>"
+    elif outcome == "revised":
+        card += (f"<p>{verdict(found.get('prior_decision'))} → {verdict(decision)}</p>")
+    if decision or found.get("price"):
+        if outcome == "revised" and found.get("prior_buy_zone"):
+            zone = f"{found['prior_buy_zone']} → {zone or '—'}"
+        check = f"cross-checked by {found['cross_check']}" if found.get("cross_check") \
+            else "not cross-checked"
+        card += (f"<div class=cells><div><small>Buy zone</small>{e(zone or '—')}</div>"
+                 f"<div><small>Price</small>{e(found.get('price') or '—')}</div>"
+                 f"<div><small>Check</small>{e(check)}</div></div>")
+    elif outcome == "unverified":
+        card += "<p class=muted>not cross-checked</p>"
+    reasons = [r for r in (found.get("reasons") or []) if isinstance(r, str)]
+    if reasons:
+        card += "<ul>" + "".join(f"<li>{e(r)}</li>" for r in reasons) + "</ul>"
+    card += f'<p class=actions><a class=btn href="/jobs/{e(job["id"])}/update">Update note</a>'
+    if job.get("followed_by"):
+        card += f'<a class=btn href="/jobs/{e(job["followed_by"])}">Full run queued →</a>'
+    return card + "</p></div>"
+
+
+def _update_note_text(job, reports_dir=None):
+    """The note an update left, as plain text; a line saying so when there is none."""
+    found = updates.latest(job["ticker"], store_mod.first_start(job), reports_dir)
+    if not found:
+        return f"No update note for {job['ticker']} from this run."
+    try:
+        folder = Path(reports_dir or corpus.index_script().REPORTS_DIR)
+        return (folder / found["note_file"]).read_text(encoding="utf-8", errors="replace")
+    except (OSError, AttributeError):
+        return f"The update note {found['note_file']} could not be read."
 
 
 def _pipeline_body(snapshot, active, timings=True):
@@ -1015,11 +1113,15 @@ class _Handler(BaseHTTPRequestHandler):
         if job is None:
             return self._send(404, page("Not found", "<h1>No such job</h1>"))
         if tail == "":
-            return self._send(200, job_page(self.store, job, self._corpus_path()))
+            return self._send(200, job_page(self.store, job, self._corpus_path(),
+                                            self.config.get("reports_dir")))
         if tail == "status.json":
             return self._json(status_of(self.store, job))
         if tail == "verdict":
             return self._send(200, _verdict_text(job["ticker"]), "text/plain; charset=utf-8")
+        if tail == "update" and job["kind"] == "update":
+            return self._send(200, _update_note_text(job, self.config.get("reports_dir")),
+                              "text/plain; charset=utf-8")
         return self._send(404, page("Not found", "<h1>404</h1>"))
 
     def do_POST(self):
@@ -1034,6 +1136,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._redirect("/login")
         if path == "/jobs":
             return self._enqueue(form)
+        if path == "/updates":
+            return self._enqueue_update(form)
         if path == "/discover":
             return self._redirect("/jobs/" + self.store.enqueue_discovery(form.get("theme", "")))
         if path == "/candidates":
@@ -1065,6 +1169,13 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError as exc:
             return self._redirect("/?error=" + urllib.parse.quote(str(exc)))
         self.store.link_candidate_job(ticker, job_id)
+        return self._redirect(f"/jobs/{job_id}")
+
+    def _enqueue_update(self, form):
+        try:
+            job_id = self.store.enqueue_update(form.get("ticker", ""))
+        except ValueError as exc:
+            return self._redirect("/?error=" + urllib.parse.quote(str(exc)))
         return self._redirect(f"/jobs/{job_id}")
 
     def _add_candidate(self, form):
@@ -1109,8 +1220,10 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def status_of(store, job):
-    """What the job page polls for every five seconds while a run is live."""
-    snapshot = progress.snapshot(job["ticker"])
+    """What the job page polls for every five seconds while a run is live.
+    Only an analysis has steps: the ticker's manifest is never a scan's or an update's."""
+    snapshot = progress.snapshot(job["ticker"]) if _is_analysis(job) else \
+        {"current": None, "gate_passes": 0, "steps": [], "workers": []}
     return {
         "id": job["id"], "ticker": job["ticker"], "kind": job["kind"], "state": job["state"],
         "current": snapshot["current"], "gate_passes": snapshot["gate_passes"],

@@ -465,3 +465,36 @@ class TestParseUpdate:
     ])
     def test_absent_invalid_or_unknown_outcome_is_none(self, text):
         assert build_corpus_index.parse_update(text) is None
+
+
+class TestOneBadUpdateNeverBreaksTheBuild:
+    def _build(self, tmp_path, monkeypatch, update_text, name="DELL_Update_2026-12-04.md"):
+        files = {"DELL_Analysis_2026-08-01.md": _analysis("WAIT"),
+                 "ACN_Analysis_2026-08-01.md": _analysis("BUY"), name: update_text}
+        for n, body in files.items():
+            (tmp_path / n).write_text(body, encoding="utf-8")
+        monkeypatch.setattr(build_corpus_index, "REPORTS_DIR", str(tmp_path))
+        build_corpus_index.main()
+        return (tmp_path / "CORPUS_INDEX.md").read_text(encoding="utf-8")
+
+    def test_an_unparseable_update_date_is_ignored_and_other_rows_still_build(
+            self, tmp_path, monkeypatch):
+        text = self._build(tmp_path, monkeypatch, _update(update_date="Dec 4"))
+        assert "| [ACN]" in text and "| [DELL]" in text
+        assert "revised" not in text
+
+    def test_a_block_date_disagreeing_with_the_filename_is_ignored(self, tmp_path, monkeypatch):
+        text = self._build(tmp_path, monkeypatch, _update(update_date="2026-12-05"))
+        assert "revised" not in text
+
+    @pytest.mark.parametrize("field", ["decision", "buy_zone", "price"])
+    def test_a_non_string_value_rejects_the_block(self, tmp_path, monkeypatch, field):
+        text = self._build(tmp_path, monkeypatch, _update(**{field: 7}))
+        assert "| [ACN]" in text and "revised" not in text
+
+    def test_pipes_and_newlines_from_a_block_cannot_shift_columns(self, tmp_path, monkeypatch):
+        text = self._build(tmp_path, monkeypatch,
+                           _update(buy_zone="$1|$2\nmaybe", price="$3 | x"))
+        line = next(l for l in text.splitlines() if l.startswith("| [DELL]"))
+        assert line.count("|") == 13
+        assert "$1/$2 maybe" in line and "$3 / x" in line

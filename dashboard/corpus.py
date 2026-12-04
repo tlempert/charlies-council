@@ -13,8 +13,9 @@ from pathlib import Path
 INDEX_NAME = "CORPUS_INDEX.md"
 
 # Ticker, Held, Decision, Δ vs Prior, Buy Zone, Price, Conv. | Vote | Date, Updated, Runs, Stale
-_COLUMNS = 12
-_LEADING, _TRAILING = 7, 4
+# The header says which layout a table has: an index written before the Updated
+# column existed ends Date, Runs, Stale, and must stay readable until it is rebuilt.
+_LEADING = 7
 _LINK = re.compile(r"^\[([^\]]+)\]\(([^)]*)\)$")
 _UPDATED = re.compile(r"\*\*Last updated:\*\*\s*(\S+)")
 
@@ -136,37 +137,43 @@ def _read(path):
 
 def _rows(text):
     rows = []
+    trailing = 4
     for line in text.splitlines():
         line = line.strip()
         if not line.startswith("|"):
             if rows:  # the table has ended; below it are the prose sections
                 break
             continue
-        row = _row([c.strip() for c in line.strip("|").split("|")])
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if cells[0] == "Ticker":
+            trailing = 4 if "Updated" in cells else 3
+            continue
+        row = _row(cells, trailing)
         if row:
             rows.append(row)
     return rows
 
 
-def _row(cells):
+def _row(cells, trailing=4):
     """One table row, or None for the header, the rule, and anything malformed.
 
     The vote is free prose written by the synthesist and sometimes contains its
     own pipes ("4 PASS | 1 SELL | 6 WAIT"), so the fixed columns are counted in
     from both ends and whatever is left in the middle is the vote.
     """
-    if len(cells) < _COLUMNS:
+    if len(cells) < _LEADING + trailing:
         return None
     link = _LINK.match(cells[0])
     if not link:
         return None
-    date, updated, runs, stale = cells[-_TRAILING:]
+    tail = cells[len(cells) - trailing:]
+    date, (updated, runs, stale) = tail[0], (tail[1:] if trailing == 4 else [""] + tail[1:])
     if not runs.isdigit():
         return None
     return {
         "ticker": link.group(1), "note_file": urllib.parse.unquote(link.group(2)),
         "held": bool(cells[1]), "decision": cells[2].strip("*"), "delta": cells[3],
         "buy_zone": cells[4], "price": cells[5], "conviction": cells[6],
-        "vote": " | ".join(cells[_LEADING:len(cells) - _TRAILING]),
+        "vote": " | ".join(cells[_LEADING:len(cells) - trailing]),
         "date": date, "updated": updated, "runs": int(runs), "stale": bool(stale),
     }

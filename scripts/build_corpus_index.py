@@ -21,6 +21,7 @@ UPDATE_PATTERN = re.compile(r'^(?P<ticker>[A-Z0-9.\-]+)_Update_(?P<date>\d{4}-\d
 UPDATE_OUTCOMES = {'holds', 'revised', 'rerun', 'triaged_no', 'unverified'}
 # Only these two carry a verdict of their own; the rest leave the report's standing.
 _VERDICT_OUTCOMES = {'holds', 'revised'}
+_ISO_DATE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 _UPDATE_BLOCK = re.compile(r'^```json update_verdict[ \t]*\n(.*?)\n```', re.S | re.M)
 
 HOLD_SET = {
@@ -251,9 +252,10 @@ def parse_verdict(path: str) -> dict:
     }
 
 
-def parse_update(text: str) -> dict | None:
-    """The machine block of an update note, or None if it is absent, unreadable
-    or names an outcome the index does not know."""
+def parse_update(text: str, file_date: str | None = None) -> dict | None:
+    """The machine block of an update note, or None if it is absent, unreadable,
+    names an outcome the index does not know, or carries values or a date the
+    index cannot trust (the filename's date, when given, is the update's date)."""
     m = _UPDATE_BLOCK.search(text)
     if not m:
         return None
@@ -263,7 +265,21 @@ def parse_update(text: str) -> dict | None:
         return None
     if not isinstance(block, dict) or block.get('outcome') not in UPDATE_OUTCOMES:
         return None
+    for key in ('decision', 'buy_zone', 'price'):
+        if not isinstance(block.get(key), (str, type(None))):
+            return None
+    date = block.get('update_date')
+    if date is not None:
+        if not isinstance(date, str) or not _ISO_DATE.match(date):
+            return None
+        if file_date is not None and date != file_date:
+            return None
     return block
+
+
+def _cell(value: str) -> str:
+    """A block's text as one table cell: no pipe or line break can shift a column."""
+    return ' '.join(value.replace('|', '/').split())
 
 
 def _latest_update(updates: list[tuple[str, str]], analysis_date: str) -> dict | None:
@@ -272,9 +288,9 @@ def _latest_update(updates: list[tuple[str, str]], analysis_date: str) -> dict |
         if date < analysis_date:
             break
         with open(os.path.join(REPORTS_DIR, fname), encoding='utf-8') as f:
-            block = parse_update(f.read())
+            block = parse_update(f.read(), date)
         if block:
-            return {**block, 'update_date': block.get('update_date') or date}
+            return {**block, 'update_date': date}
     return None
 
 
@@ -323,9 +339,9 @@ def main() -> None:
         if update:
             updated = f"{update['update_date']} {update['outcome']}"
             if update['outcome'] in _VERDICT_OUTCOMES:
-                decision = (update.get('decision') or decision).upper().strip()
-                buy_zone = update.get('buy_zone') or buy_zone
-                price = update.get('price') or price
+                decision = _cell(update.get('decision') or decision).upper()
+                buy_zone = _cell(update.get('buy_zone') or buy_zone)
+                price = _cell(update.get('price') or price)
                 change = verdict_change(decision, v['decision'])
                 measured_from = update['update_date']
         age = (today - datetime.strptime(measured_from, '%Y-%m-%d')).days

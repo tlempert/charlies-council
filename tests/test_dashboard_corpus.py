@@ -236,3 +236,31 @@ class TestRankingConviction:
     def test_anything_that_is_not_a_conviction_goes_last(self):
         for text in ("Too", "—", "", None):
             assert corpus.conviction_rank(text) == 4
+
+
+class TestBothTableLayouts:
+    """An index written before the Updated column must stay readable until rebuilt."""
+
+    def test_the_old_layout_without_updated_reads_with_an_empty_updated(self, tmp_path):
+        path = tmp_path / "CORPUS_INDEX.md"
+        path.write_text(
+            "| Ticker | Held | Decision | Δ vs Prior | Buy Zone | Price @ Analysis | Conv. | Council Vote | Date | Runs | Stale |\n"
+            "|---|---|---|---|---|---|---|---|---|---|---|\n"
+            "| [INTC](INTC.md) |  | **WAIT** | NEW | $45–$50 | $68 | — | 4 PASS | 1 SELL | 6 WAIT | 2026-04-17 | 2 | ⚠️ |\n",
+            encoding="utf-8")
+        row, = corpus.load(path)
+        assert row["vote"] == "4 PASS | 1 SELL | 6 WAIT"
+        assert (row["date"], row["updated"], row["runs"], row["stale"]) == \
+            ("2026-04-17", "", 2, True)
+
+    def test_the_new_layout_with_updated_reads_it(self, tmp_path):
+        path = tmp_path / "CORPUS_INDEX.md"
+        path.write_text(
+            "| Ticker | Held | Decision | Δ vs Prior | Buy Zone | Price @ Analysis | Conv. | Council Vote | Date | Updated | Runs | Stale |\n"
+            "|---|---|---|---|---|---|---|---|---|---|---|---|\n"
+            "| [INTC](INTC.md) |  | **WAIT** | NEW | $45–$50 | $68 | — | 4 PASS | 1 SELL | 6 WAIT | 2026-04-17 | 2026-05-02 holds | 2 |  |\n",
+            encoding="utf-8")
+        row, = corpus.load(path)
+        assert row["vote"] == "4 PASS | 1 SELL | 6 WAIT"
+        assert (row["date"], row["updated"], row["runs"], row["stale"]) == \
+            ("2026-04-17", "2026-05-02 holds", 2, False)

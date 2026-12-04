@@ -5,19 +5,19 @@ whether the old verdict holds, is revised, or needs a full council rerun.
     update_ledger.py decide DIR
 
 Reads DIR/old_ledger.json, inputs.json (owner_eps_new, price_new, cost_of_equity, risk_free,
-unexplained_share, flags, pregate_fails), move.json (residual) and
+unexplained_share, flags, pregate_fails), move.json (total, residual) and
 crosscheck.json (rung, outcome, owner_eps). Writes DIR/decision.json and prints
 `OUTCOME: <outcome>`. The model gathers facts; every threshold lives here.
 """
 import copy
 import json
+import math
 import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from build_corpus_index import _fmt_money  # noqa: E402
-from pregate_check import VERDICTS  # noqa: E402,F401  (the vocabulary geometry_verdict understands)
 
 HOLDS_BAND = 0.05           # new ceiling within 5% of the old one
 HURDLE_GAP = 0.005          # cost of equity moved 50 bp off the ledger's hurdle
@@ -25,6 +25,7 @@ EPS_MOVE = 0.30             # owner EPS moved more than 30%
 RESIDUAL_MOVE = 0.15        # price move left unexplained by the model...
 UNEXPLAINED_SHARE = 0.5     # ...when more than half of it is unexplained
 CROSSCHECK_EPS_GAP = 0.05   # independent owner EPS differs by more than 5%
+PRICE_CHECK = 0.10          # price_new more than 10% off the ledger price moved by move.json's total
 
 ZONE_KEYS = ("floor", "ceiling", "central_value")
 
@@ -89,12 +90,27 @@ def _rate_escalation(old, facts):
     return []
 
 
+def _price_escalation(old, new, facts):
+    """price_new is typed by the model; the ledger price moved by the measured total
+    return is an independent figure for the same thing. Far apart means a units,
+    ticker or listing mistake that would re-mark the verdict against the wrong price."""
+    total, old_price = facts.get("total_move"), old.get("price")
+    if total is None or not old_price:
+        return []
+    expected = old_price * (1 + total)
+    if expected > 0 and round(abs(new["price"] / expected - 1), 6) <= PRICE_CHECK:
+        return []
+    return [f"price {new['price']:.2f} is more than {PRICE_CHECK:.0%} off {expected:.2f}, "
+            f"the ledger price {old_price} moved {total:+.1%}"]
+
+
 def escalations(old, new, facts):
     reasons = []
     old_eps, new_eps = old.get("owner_eps"), new.get("owner_eps")
     if not (old_eps and old_eps > 0 and new_eps and new_eps > 0):
         return [f"owner EPS must be positive to re-mark (old {old_eps}, new {new_eps})"]
     reasons += _rate_escalation(old, facts)
+    reasons += _price_escalation(old, new, facts)
     move = new_eps / old_eps - 1
     if round(abs(move), 6) > EPS_MOVE:
         reasons.append(f"owner EPS moved {move:+.0%}")
@@ -102,8 +118,12 @@ def escalations(old, new, facts):
         reasons.append(f"residual move {facts['residual_move']:+.0%} is {facts['unexplained_share']:.0%} unexplained")
     reasons += list(facts.get("flags") or [])
     cc = facts.get("crosscheck") or {}
-    if cc.get("rung") is not None and cc.get("owner_eps") and round(abs(cc["owner_eps"] / new_eps - 1), 6) > CROSSCHECK_EPS_GAP:
-        reasons.append(f"crosscheck owner EPS {cc['owner_eps']} differs from {new_eps} by more than {CROSSCHECK_EPS_GAP:.0%}")
+    if cc.get("rung") is not None:
+        cc_eps = cc.get("owner_eps")
+        if not (isinstance(cc_eps, (int, float)) and math.isfinite(cc_eps) and cc_eps > 0):
+            reasons.append(f"crosscheck owner EPS {cc_eps} is not a positive number to compare with {new_eps}")
+        elif round(abs(cc_eps / new_eps - 1), 6) > CROSSCHECK_EPS_GAP:
+            reasons.append(f"crosscheck owner EPS {cc_eps} differs from {new_eps} by more than {CROSSCHECK_EPS_GAP:.0%}")
     reasons += list(facts.get("pregate_fails") or [])
     return reasons
 
@@ -170,11 +190,11 @@ def main(argv):
         print(__doc__)
         return 2
     d = argv[2]
-    inputs = _load(d, "inputs.json")
+    inputs, move = _load(d, "inputs.json"), _load(d, "move.json")
     facts = {"cost_of_equity": inputs.get("cost_of_equity"), "risk_free": inputs.get("risk_free"),
              "unexplained_share": inputs.get("unexplained_share", 0),
              "flags": inputs.get("flags") or [], "pregate_fails": inputs.get("pregate_fails") or [],
-             "residual_move": _load(d, "move.json").get("residual", 0),
+             "residual_move": move.get("residual", 0), "total_move": move.get("total"),
              "crosscheck": _load(d, "crosscheck.json", {"rung": None})}
     out = decide(_load(d, "old_ledger.json"), inputs["owner_eps_new"], inputs["price_new"], facts)
     with open(os.path.join(d, "decision.json"), "w", encoding="utf-8") as f:

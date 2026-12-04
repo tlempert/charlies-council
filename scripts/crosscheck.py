@@ -3,15 +3,16 @@
 
     crosscheck.py DIR
 
-Reads DIR/old_ledger.json, facts.md and move.json (never inputs.json or
-decision.json) and asks one model at a time, Codex then Gemini then Claude Opus,
-to recompute per-share owner earnings and say whether the thesis still stands.
+Reads DIR/old_ledger.json, facts.md, move.json and price.json (the live price, a
+market fact; never inputs.json or decision.json) and asks one model at a time,
+Codex then Gemini then Claude Opus, to recompute per-share owner earnings and say whether the thesis still stands.
 The first rung that returns a parseable answer wins. Writes DIR/crosscheck.json
 (`{"rung": None}` when every rung is down) and each rung's raw output to
 DIR/crosscheck.<rung>.txt. A timeout, a non-zero exit, empty output or
 unparseable output all mean "unavailable"; exit codes alone are never trusted.
 """
 import json
+import math
 import os
 import subprocess
 import sys
@@ -55,6 +56,10 @@ def prompt(d):
         if os.path.exists(path):
             with open(path) as f:
                 parts.append(f"## {label} ({name})\n{f.read()}")
+    price = os.path.join(d, "price.json")
+    if os.path.exists(price):
+        with open(price) as f:
+            parts.append(f"## The live price today\n{json.load(f)['price']}")
     return "\n\n".join(parts)
 
 
@@ -68,7 +73,8 @@ def parse(text):
             i = text.find("{", i + 1)
             continue
         if (isinstance(obj, dict) and all(k in obj for k in KEYS) and obj["outcome"] in OUTCOMES
-                and isinstance(obj["owner_eps"], (int, float)) and not isinstance(obj["owner_eps"], bool)):
+                and isinstance(obj["owner_eps"], (int, float)) and not isinstance(obj["owner_eps"], bool)
+                and math.isfinite(obj["owner_eps"])):
             found = obj
         i = text.find("{", i + 1)
     return found

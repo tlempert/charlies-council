@@ -147,17 +147,20 @@ Go to Step 5.
 
 ```bash
 cd /Users/tallempert/src-tal/investor && D=/tmp/council_update/{TICKER} && ./venv/bin/python3 -c "
-import sys, yfinance as yf
+import json, sys, yfinance as yf
 from modules.tools import normalize_ticker
 fi = yf.Ticker(normalize_ticker(sys.argv[1])).fast_info
 px, cur = float(fi['last_price']), fi['currency']
-print('LIVE', round(px, 2), cur, '-> PRICE', round(px / 100 if cur in ('GBp', 'GBX', 'ZAc', 'ILA') else px, 2))
-" {TICKER}; ./venv/bin/python3 scripts/price_move.py $(./venv/bin/python3 -c "from modules.tools import normalize_ticker;print(normalize_ticker('{TICKER}'))") {DATE} > $D/move.json 2> $D/move.err; cat $D/move.json; ./venv/bin/python3 -c "import json;l=json.load(open('$D/old_ledger.json'));print({k:l.get(k) for k in ('price','currency','shares_m','owner_eps','hurdle_low','hurdle_high','discount_rate','risk_free','floor','ceiling','central_value','verdict')})"
+price = round(px / 100 if cur in ('GBp', 'GBX', 'ZAc', 'ILA') else px, 2)
+json.dump({'price': price}, open(sys.argv[2], 'w'))
+print('LIVE', round(px, 2), cur, '-> PRICE', price)
+" {TICKER} $D/price.json; ./venv/bin/python3 scripts/price_move.py $(./venv/bin/python3 -c "from modules.tools import normalize_ticker;print(normalize_ticker('{TICKER}'))") {DATE} > $D/move.json 2> $D/move.err; cat $D/move.json; ./venv/bin/python3 -c "import json;l=json.load(open('$D/old_ledger.json'));print({k:l.get(k) for k in ('price','currency','shares_m','owner_eps','hurdle_low','hurdle_high','discount_rate','risk_free','floor','ceiling','central_value','verdict')})"
 ```
 
 `move.json` empty → read `$D/move.err`, report, stop. `PRICE` is in major units: Yahoo quotes
 London names in pence (`GBp`), ledgers in pounds. If `PRICE` and the ledger price still differ
 ~100×, the ledger is the odd one out — report it and stop; never mix pence and pounds.
+`$D/price.json` holds `PRICE` for the cross-check (a market fact, so it stays blind); never edit it.
 
 **4b. The council's named risks** (the note is 100–200 KB; never read it whole):
 
@@ -187,7 +190,8 @@ Read `$D/old_risks.md` (Read tool). Zero sections → `grep -n -i "risk\|tripwir
   since {DATE} → the old `owner_eps`.
 - `owner_eps_arithmetic`: the formula with every number and its `facts.md` tag, ending `= <value>`;
   or "no filed figures since {DATE}; old owner_eps stands".
-- `price_new`: `PRICE` from 4a.
+- `price_new`: `PRICE` from 4a, the same number as `$D/price.json`. Decide answers `rerun`
+  if it is more than 10% off the ledger price moved by `move.json`'s `total`.
 - `cost_of_equity`: the dossier's `LOCAL (...) COST OF EQUITY (beta 1)` line, else its
   `USD COST OF EQUITY (beta 1)` line, as a decimal (9.1% → 0.091); null if neither exists.
 - `risk_free`: the dossier's 10-year line for the same currency as that cost of equity (`{CUR} 10-year`

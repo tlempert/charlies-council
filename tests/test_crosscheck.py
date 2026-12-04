@@ -168,3 +168,29 @@ def test_prompt_states_the_decision_rules_the_consumer_uses(env):
     assert "Price moves alone never make \"revised\"" in text
     assert "required-growth" in text and "moves only with owner_eps" in text
     assert "guidance cut" in text and "restatement" in text
+
+
+@pytest.mark.parametrize("eps", ["NaN", "Infinity", "-Infinity"])
+def test_parse_rejects_a_non_finite_owner_eps(eps):
+    text = json.dumps(dict(GOOD, owner_eps=0)).replace('"owner_eps": 0', f'"owner_eps": {eps}')
+    assert eps in text and crosscheck.parse(text) is None
+
+
+def test_a_non_finite_answer_falls_through_to_the_next_rung(env):
+    bindir, d, monkeypatch = env
+    nan = json.dumps(dict(GOOD, owner_eps=0)).replace('"owner_eps": 0', '"owner_eps": NaN')
+    monkeypatch.setenv("CX", fake_codex(bindir / "codex", nan))
+    fake(bindir / "gemini", json.dumps(GOOD))
+    assert crosscheck.run(str(d))["rung"] == "gemini"
+
+
+def test_prompt_carries_the_live_price_when_price_json_exists(env):
+    _, d, _ = env
+    (d / "price.json").write_text(json.dumps({"price": 301.12}))
+    assert "301.12" in crosscheck.prompt(str(d))
+
+
+def test_prompt_works_without_price_json(env):
+    _, d, _ = env
+    text = crosscheck.prompt(str(d))
+    assert "price.json" not in text and "FCF / shares" in text

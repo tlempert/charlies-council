@@ -233,3 +233,43 @@ def test_cli_decide_writes_decision_and_prints_outcome(tmp_path):
     r = subprocess.run([sys.executable, _SCRIPT, "decide", str(tmp_path)], capture_output=True, text=True)
     assert r.stdout.strip() == "OUTCOME: holds", r.stderr
     assert json.loads((tmp_path / "decision.json").read_text())["outcome"] == "holds"
+
+
+@pytest.mark.parametrize("cc_eps", [0, -1.0, float("nan"), float("inf"), None])
+def test_a_crosscheck_that_answered_without_a_usable_owner_eps_is_disagreement(cc_eps):
+    cc = {"rung": "R1", "outcome": "holds", "owner_eps": cc_eps}
+    out = ul.decide(DELL, 15.19, 316.0, facts(crosscheck=cc))
+    assert out["outcome"] == "rerun" and "crosscheck owner EPS" in " ".join(out["reasons"])
+
+
+def test_a_price_far_from_the_ledger_price_moved_by_total_escalates():
+    # ledger 316.96 moved -2% says ~310.6; a 7.8x figure is a units or ticker mistake
+    out = ul.decide(DELL, 15.19, 2421.0, facts(total_move=-0.02))
+    assert out["outcome"] == "rerun"
+    reasons = " ".join(out["reasons"])
+    assert "2421.00" in reasons and "310.62" in reasons
+
+
+def test_a_price_consistent_with_the_move_passes_the_check():
+    out = ul.decide(DELL, 15.19, 310.0, facts(total_move=-0.02))
+    assert out["outcome"] == "holds", out["reasons"]
+
+
+def test_the_price_check_allows_ten_percent_and_no_more():
+    expected = 316.96 * 1.10
+    assert ul.decide(DELL, 15.19, expected * 1.099, facts(total_move=0.10))["outcome"] != "rerun"
+    assert ul.decide(DELL, 15.19, expected * 1.101, facts(total_move=0.10))["outcome"] == "rerun"
+
+
+def test_cli_checks_price_new_against_move_total(tmp_path):
+    (tmp_path / "old_ledger.json").write_text(json.dumps(DELL))
+    (tmp_path / "inputs.json").write_text(json.dumps({"owner_eps_new": 15.19, "price_new": 2421.0, "cost_of_equity": 0.10}))
+    (tmp_path / "move.json").write_text(json.dumps({"total": -0.02, "residual": 0}))
+    (tmp_path / "crosscheck.json").write_text(json.dumps({"rung": "R1", "outcome": "holds", "owner_eps": 15.19}))
+    r = subprocess.run([sys.executable, _SCRIPT, "decide", str(tmp_path)], capture_output=True, text=True)
+    assert r.stdout.strip() == "OUTCOME: rerun", r.stderr
+    assert "price" in " ".join(json.loads((tmp_path / "decision.json").read_text())["reasons"])
+
+
+def test_pregate_vocabulary_is_not_imported():
+    assert not hasattr(ul, "VERDICTS")

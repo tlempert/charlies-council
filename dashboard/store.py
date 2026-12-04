@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     cancel_requested INTEGER NOT NULL DEFAULT 0,
     resumes INTEGER NOT NULL DEFAULT 0,
     resume_requested INTEGER NOT NULL DEFAULT 0,
-    first_started_at REAL
+    first_started_at REAL,
+    followed_by TEXT
 );
 CREATE TABLE IF NOT EXISTS questions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -93,6 +94,7 @@ _ADDED_COLUMNS = (
     ("metrics", "model_usage", "TEXT"),
     ("jobs", "first_started_at", "REAL"),
     ("questions", "started_at", "REAL"),
+    ("jobs", "followed_by", "TEXT"),
 )
 
 #: Follow-ups bill to a job after it settles, so settling again must not reset them.
@@ -170,6 +172,30 @@ class Store:
         return _row(self.db.execute(
             "SELECT * FROM jobs WHERE kind = 'discover' AND state IN ('queued', 'running') "
             "ORDER BY created_at, rowid LIMIT 1").fetchone())
+
+    def enqueue_update(self, raw_ticker):
+        """Queue a re-check of a ticker's latest report. A second asks for the
+        first; an analysis of the same ticker is no obstacle either way."""
+        ticker = clean_ticker(raw_ticker)
+        active = self.active_update(ticker)
+        if active:
+            return active["id"]
+        job_id = uuid.uuid4().hex[:12]
+        self.db.execute(
+            "INSERT INTO jobs (id, ticker, kind, state, created_at) VALUES (?, ?, 'update', 'queued', ?)",
+            (job_id, ticker, time.time()))
+        return job_id
+
+    def active_update(self, raw_ticker):
+        """The queued or running re-check of a ticker, if there is one."""
+        return _row(self.db.execute(
+            "SELECT * FROM jobs WHERE ticker = ? AND kind = 'update' "
+            "AND state IN ('queued', 'running') ORDER BY created_at, rowid LIMIT 1",
+            (clean_ticker(raw_ticker),)).fetchone())
+
+    def set_followed_by(self, job_id, followed_by):
+        """The analysis an update's re-run verdict queued, or found already queued."""
+        self.db.execute("UPDATE jobs SET followed_by = ? WHERE id = ?", (followed_by, job_id))
 
     def active_job(self, raw_ticker):
         """The queued or running job for a ticker, if the queue already has one."""

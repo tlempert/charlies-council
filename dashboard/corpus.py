@@ -19,19 +19,25 @@ _LEADING = 7
 _LINK = re.compile(r"^\[([^\]]+)\]\(([^)]*)\)$")
 _UPDATED = re.compile(r"\*\*Last updated:\*\*\s*(\S+)")
 
-_default_path = None
+_index_script = None
 
 
-def default_path():
-    """The index build_corpus_index.py writes — its folder, imported rather than copied."""
-    global _default_path
-    if _default_path is None:
+def index_script():
+    """scripts/build_corpus_index.py as a module, loaded once: its folder and its
+    parsers are imported rather than copied."""
+    global _index_script
+    if _index_script is None:
         script = Path(__file__).resolve().parent.parent / "scripts" / "build_corpus_index.py"
         spec = importlib.util.spec_from_file_location("build_corpus_index", script)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        _default_path = str(Path(module.REPORTS_DIR) / INDEX_NAME)
-    return _default_path
+        _index_script = module
+    return _index_script
+
+
+def default_path():
+    """The index build_corpus_index.py writes."""
+    return str(Path(index_script().REPORTS_DIR) / INDEX_NAME)
 
 
 def load(path):

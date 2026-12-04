@@ -17,7 +17,7 @@ import urllib.parse
 import uuid
 from pathlib import Path
 
-from . import events, metrics, progress, store as store_mod
+from . import events, metrics, progress, store as store_mod, updates
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REPORT_BASE = "https://tlempert.github.io/investor-reports"
@@ -108,7 +108,7 @@ class Runner(threading.Thread):
                  "--session-id", session_id,
                  "--output-format", "stream-json", "--verbose",
                  "--permission-mode", "bypassPermissions",
-                 "--max-turns", str(self.max_turns)] + LEAN_SESSION + self._model_flag()
+                 "--max-turns", str(self.max_turns)] + LEAN_SESSION + self._model_flag(job)
         return " ".join(shlex.quote(part) for part in parts)
 
     def resume_command(self, job, session_id):
@@ -116,7 +116,7 @@ class Runner(threading.Thread):
         parts = self._sonnet_alias() + [self.claude_bin, "-p", "--resume", session_id,
                  "--output-format", "stream-json", "--verbose",
                  "--permission-mode", "bypassPermissions",
-                 "--max-turns", str(self.max_turns)] + LEAN_SESSION + self._model_flag() + [
+                 "--max-turns", str(self.max_turns)] + LEAN_SESSION + self._model_flag(job) + [
                  RESUME_PROMPT.replace("{TICKER}", job["ticker"])]
         return " ".join(shlex.quote(part) for part in parts)
 
@@ -126,10 +126,11 @@ class Runner(threading.Thread):
         model = self.config.get("sonnet_model")
         return [f"ANTHROPIC_DEFAULT_SONNET_MODEL={model}"] if model else []
 
-    def _model_flag(self):
+    def _model_flag(self, job):
         """Pin the orchestrator's model and the session's effort — which its
-        subagents inherit — or leave the account defaults alone when unset."""
-        model = self.config.get("orchestrator_model")
+        subagents inherit — or leave the account defaults alone when unset.
+        An update is a short re-check, so it runs on Sonnet whatever an analysis uses."""
+        model = "sonnet" if job.get("kind") == "update" else self.config.get("orchestrator_model")
         effort = self.config.get("effort")
         return (["--model", model] if model else []) + (["--effort", effort] if effort else [])
 
@@ -164,6 +165,8 @@ class Runner(threading.Thread):
         exit_code, result_event, resumes = 0, None, 0
         if not carrying_on:
             exit_code, result_event = self._execute(job, self.command(job, session_id))
+        if job.get("kind") == "update":            # no manifest to carry on from: an update that ends is ended
+            return exit_code, result_event, resumes
         while resumes < self.resume_limit and not self._stopping.is_set():
             reset = self._usage_limit_reset(job, result_event)
             if reset is None and not self._stopped_short(job, exit_code, result_event):
@@ -226,8 +229,8 @@ class Runner(threading.Thread):
 
     def _stopped_short(self, job, exit_code, result_event):
         """An analysis that ended on its own terms but never reached `assemble`.
-        A scan writes no manifest, so it is finished when the process is."""
-        if job.get("kind") == "discover" or self.store.cancel_requested(job["id"]):
+        A scan or an update writes no manifest, so it is finished when the process is."""
+        if job.get("kind") in ("discover", "update") or self.store.cancel_requested(job["id"]):
             return False
         if exit_code != 0 or (result_event or {}).get("is_error"):
             return False
@@ -293,7 +296,17 @@ class Runner(threading.Thread):
             return "cancelled"
         if exit_code != 0 or (result_event or {}).get("is_error"):
             return "failed"
-        return "failed" if self._stopped_short(job, exit_code, result_event) else "done"
+        if self._stopped_short(job, exit_code, result_event) or self._no_update_verdict(job):
+            return "failed"
+        return "done"
+
+    def _no_update_verdict(self, job):
+        """An update that exited cleanly but left no readable verdict note of its own."""
+        return job.get("kind") == "update" and self._update_verdict(job) is None
+
+    def _update_verdict(self, job):
+        since = store_mod.first_start(self.store.get_job(job["id"]) or job)
+        return updates.latest(job["ticker"], since, self.config.get("reports_dir"))
 
     def _error_text(self, job, exit_code, result_event, resumes):
         if self.store.cancel_requested(job["id"]):
@@ -305,7 +318,7 @@ class Runner(threading.Thread):
             where = f"stopped at {step}" if step else "ended without recording a step of its own"
             return f"pipeline {where} after {resumes} resume{'s' if resumes != 1 else ''}"
         if exit_code == 0 and not (result_event or {}).get("is_error"):
-            return None
+            return "no update verdict" if self._no_update_verdict(job) else None
         reported = (result_event or {}).get("result")
         return reported or self._stderr_tail(job["id"]) or f"claude exited {exit_code}"
 
@@ -319,9 +332,22 @@ class Runner(threading.Thread):
     def _settle(self, job, state, exit_code, result_event, error):
         since = store_mod.first_start(self.store.get_job(job["id"]) or job)
         report_url = self._report_url(job["ticker"], since) \
-            if state == "done" and job.get("kind") != "discover" else None
+            if state == "done" and job.get("kind") not in ("discover", "update") else None
         self.store.finish(job["id"], state, exit_code=exit_code, error=error, report_url=report_url)
+        if state == "done" and job.get("kind") == "update":
+            self._follow_update(job)
         self._measure(job, result_event)
+
+    def _follow_update(self, job):
+        """A re-run verdict says the report cannot be patched: queue the full
+        analysis, or point at the one already queued or running."""
+        if (self._update_verdict(job) or {}).get("outcome") != "rerun":
+            return
+        try:
+            analysis_id = self.store.enqueue(job["ticker"])
+        except ValueError:
+            analysis_id = (self.store.active_job(job["ticker"]) or {}).get("id")
+        self.store.set_followed_by(job["id"], analysis_id)
 
     def _measure(self, job, result_event):
         self.store.save_metrics(job["id"], metrics.compute(
@@ -373,7 +399,10 @@ def _last_rate_limit(events_path):
 
 
 def _prompt(job, config=None):
-    """Which skill this job is: an analysis of a ticker, or a scan for names."""
+    """Which skill this job is: an analysis of a ticker, a re-check of its
+    latest report, or a scan for names."""
+    if job.get("kind") == "update":
+        return f"/update-company {job['ticker']}"
     if job.get("kind") != "discover":
         flag = " --explainers" if (config or {}).get("explainers") else ""
         return f"/analyze-company {job['ticker']}{flag}"

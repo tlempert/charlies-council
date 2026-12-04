@@ -1051,3 +1051,150 @@ class TestTheServiceShuttingDown:
         job = store.get_job(job_id)
         assert (job["state"], job["error"]) == ("failed", "runner restarted")
         assert store.get_metrics(job_id)["stopped_at"] == "experts"
+
+
+#: A claude playing /update-company: it records its arguments and leaves an
+#: Update note in the reports folder carrying the block the test asks for.
+UPDATE_CLAUDE = r"""#!/bin/sh
+echo "$@" >> '@ARGS@'
+TICKER=""
+for ARG in "$@"; do
+  case "$ARG" in "/update-company "*) TICKER="${ARG#/update-company }" ;; esac
+done
+mkdir -p '@REPORTS@'
+NOTE="@REPORTS@/${TICKER}_Update_$(date +%F).md"
+printf '# %s update\n\n' "$TICKER" > "$NOTE"
+if [ -n '@BLOCK@' ]; then
+  printf '```json update_verdict\n%s\n```\n' '@BLOCK@' >> "$NOTE"
+fi
+printf '%s\n' 'RESULT_JSON'
+exit 0
+"""
+
+UPDATE_BLOCKS = {
+    "holds": {"outcome": "holds", "decision": "WAIT", "buy_zone": "$300-$340"},
+    "rerun": {"outcome": "rerun"},
+    "unverified": {"outcome": "unverified"},
+}
+
+
+def reports_dir(tmp_path):
+    return tmp_path / "reports"
+
+
+def update_claude(tmp_path, outcome):
+    block = json.dumps(UPDATE_BLOCKS[outcome]) if outcome else ""
+    return {"body": UPDATE_CLAUDE.replace("@REPORTS@", str(reports_dir(tmp_path)))
+                                 .replace("@BLOCK@", block)}
+
+
+class TestAnUpdateJob:
+    """/update-company re-checks a stale report on Sonnet; a re-run verdict
+    queues the full analysis it asks for, and nothing else does."""
+
+    @pytest.fixture
+    def run_update(self, make_runner, store, tmp_path):
+        def run(outcome, **config):
+            runner = make_runner(fake=update_claude(tmp_path, outcome),
+                                 reports_dir=str(reports_dir(tmp_path)), **config)
+            job_id = store.enqueue_update("ADBE")
+            assert runner.run_next() == job_id
+            return store.get_job(job_id)
+        return run
+
+    def test_update_job_runs_update_company_on_sonnet(self, run_update, tmp_path):
+        job = run_update("holds", orchestrator_model="opus", effort="high")
+        assert job["state"] == "done"
+        assert "-p /update-company ADBE --session-id" in arguments(tmp_path)[0]
+        line = arguments(tmp_path)[0].split()
+        assert line[line.index("--model") + 1] == "sonnet"
+        assert line.count("--model") == 1
+        assert "--effort" in line and "--strict-mcp-config" in line
+
+    def test_rerun_outcome_queues_a_full_analysis(self, run_update, store):
+        job = run_update("rerun")
+        assert job["state"] == "done"
+        analysis = store.active_job("ADBE")
+        assert analysis is not None and analysis["kind"] == "analysis"
+        assert job["followed_by"] == analysis["id"]
+
+    def test_rerun_links_an_analysis_already_queued(self, make_runner, store, tmp_path):
+        runner = make_runner(fake=update_claude(tmp_path, "rerun"),
+                             reports_dir=str(reports_dir(tmp_path)))
+        update_id = store.enqueue_update("ADBE")
+        analysis_id = store.enqueue("ADBE")
+        assert runner.run_next() == update_id
+        assert store.get_job(update_id)["followed_by"] == analysis_id
+        assert [j["kind"] for j in store.list_jobs()].count("analysis") == 1
+
+    def test_holds_queues_nothing(self, run_update, store):
+        job = run_update("holds")
+        assert job["state"] == "done"
+        assert store.active_job("ADBE") is None and job["followed_by"] is None
+
+    def test_unverified_queues_nothing(self, run_update, store):
+        job = run_update("unverified")
+        assert job["state"] == "done"
+        assert store.active_job("ADBE") is None and job["followed_by"] is None
+
+    def test_update_without_a_verdict_block_fails(self, run_update, store):
+        job = run_update(None)
+        assert job["state"] == "failed"
+        assert job["error"] == "no update verdict"
+        assert store.active_job("ADBE") is None
+
+    def test_an_update_publishes_no_report(self, run_update, repo):
+        published = repo / "investor-reports" / "ADBE.html"
+        published.write_text("<h1>ADBE</h1>", encoding="utf-8")
+        os.utime(published, (time.time() + 60, time.time() + 60))
+        assert run_update("holds")["report_url"] is None
+
+    def test_an_update_never_reads_the_analysis_manifest(self, run_update, store, tmp_path):
+        folder = council_root(tmp_path) / "ADBE"
+        folder.mkdir(parents=True)
+        (folder / "manifest.json").write_text(json.dumps(SHORT_MANIFEST), encoding="utf-8")
+        job = run_update("holds")
+        assert job["state"] == "done"
+        assert store.get_metrics(job["id"])["stopped_at"] is None
+        assert json.loads((folder / "manifest.json").read_text()) == SHORT_MANIFEST
+
+    def test_an_update_refused_at_the_limit_fails_without_a_resume(
+            self, make_runner, store, tmp_path, monkeypatch):
+        monkeypatch.setattr(runner_mod, "LIMIT_GRACE", 0)
+        runner = make_runner(fake=limited(reset_in=1), reports_dir=str(reports_dir(tmp_path)))
+        job_id = store.enqueue_update("ADBE")
+        runner.run_next()
+        job = store.get_job(job_id)
+        assert job["state"] == "failed"
+        assert job["error"] == "You have hit your session limit"
+        assert invocations(tmp_path) == 1 and job["resumes"] == 0
+
+
+class TestTheLatestUpdateNote:
+    def note(self, folder, name, block, mtime=None):
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / name
+        path.write_text(f"# x\n\n```json update_verdict\n{json.dumps(block)}\n```\n", encoding="utf-8")
+        if mtime is not None:
+            os.utime(path, (mtime, mtime))
+        return path
+
+    def test_the_newest_note_since_the_run_began_is_read(self, tmp_path):
+        from dashboard import updates
+        self.note(tmp_path, "ADBE_Update_2026-11-01.md", {"outcome": "unverified"}, mtime=time.time())
+        self.note(tmp_path, "ADBE_Update_2026-12-01.md", {"outcome": "rerun"}, mtime=time.time())
+        self.note(tmp_path, "MSFT_Update_2026-12-02.md", {"outcome": "holds"}, mtime=time.time())
+        found = updates.latest("ADBE", time.time() - 10, reports_dir=str(tmp_path))
+        assert found["outcome"] == "rerun"
+        assert found["note_file"] == "ADBE_Update_2026-12-01.md"
+
+    def test_a_note_older_than_the_run_is_not_its_own(self, tmp_path):
+        from dashboard import updates
+        self.note(tmp_path, "ADBE_Update_2026-12-01.md", {"outcome": "rerun"}, mtime=1000)
+        assert updates.latest("ADBE", 2000, reports_dir=str(tmp_path)) is None
+
+    def test_an_unreadable_folder_or_note_is_none_not_an_error(self, tmp_path):
+        from dashboard import updates
+        assert updates.latest("ADBE", 0, reports_dir=str(tmp_path / "missing")) is None
+        (tmp_path / "ADBE_Update_2026-12-01.md").write_bytes(b"\xff\xfe garbage")
+        assert updates.latest("ADBE", 0, reports_dir=str(tmp_path)) is None

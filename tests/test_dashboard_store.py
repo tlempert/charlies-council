@@ -580,3 +580,53 @@ class TestWhatAScanParked:
 
     def test_a_scan_that_parked_nothing_reports_nothing(self, store):
         assert store.candidates_added_since(9_999_999_999, "find-candidates") == []
+
+
+class TestUpdateJobs:
+    """A re-check of a stale report rides the same queue, under its own kind."""
+
+    def test_update_is_its_own_kind_and_not_duplicated(self, store):
+        first = store.enqueue_update("adbe")
+        assert (store.get_job(first)["kind"], store.get_job(first)["ticker"]) == ("update", "ADBE")
+        assert store.enqueue_update("ADBE") == first
+        store.mark_running(first, "sess-1")
+        assert store.enqueue_update("ADBE") == first
+        assert store.active_update("adbe")["id"] == first
+        store.finish(first, "done")
+        assert store.active_update("ADBE") is None
+        assert store.enqueue_update("ADBE") != first
+
+    def test_update_does_not_block_an_analysis_of_the_same_ticker(self, store):
+        update = store.enqueue_update("ADBE")
+        assert store.active_job("ADBE") is None
+        analysis = store.enqueue("ADBE")
+        assert store.get_job(analysis)["kind"] == "analysis"
+        assert store.enqueue_update("ADBE") == update
+
+    def test_a_bad_ticker_is_refused_for_an_update_too(self, store):
+        with pytest.raises(ValueError):
+            store.enqueue_update("AD BE")
+
+    def test_an_update_never_makes_an_analysis_look_superseded(self, store):
+        analysis = store.enqueue("ADBE")
+        store.mark_running(analysis, "sess-1")
+        store.finish(analysis, "failed")
+        store.enqueue_update("ADBE")
+        assert store.superseded(analysis) is False
+        assert store.can_resume(analysis) is True
+
+    def test_an_update_records_the_analysis_that_followed_it(self, store):
+        update = store.enqueue_update("ADBE")
+        assert store.get_job(update)["followed_by"] is None
+        store.set_followed_by(update, "abc123")
+        assert store.get_job(update)["followed_by"] == "abc123"
+
+    def test_an_old_jobs_table_gains_the_followed_by_column(self, tmp_path):
+        path = tmp_path / "old.db"
+        old = sqlite3.connect(path)
+        old.execute("CREATE TABLE jobs (id TEXT PRIMARY KEY, ticker TEXT NOT NULL, "
+                    "session_id TEXT, state TEXT NOT NULL, created_at REAL NOT NULL)")
+        old.execute("INSERT INTO jobs VALUES ('old1', 'ADBE', 'sess-1', 'done', 1000)")
+        old.commit()
+        old.close()
+        assert store_mod.Store(path).get_job("old1")["followed_by"] is None

@@ -15,7 +15,9 @@ def compute(ticker, job, result_event, events_path=None):
     headless session had to be restarted, and the step it never got past."""
     job = job or {}
     result = dict(events.summarize_result(result_event) or {}, **(_run_totals(events_path) or {}))
-    manifest = progress.read_manifest(ticker)
+    # An update shares its ticker's council folder name, not its run: nothing there is its own.
+    own_folder = job.get("kind") != "update"
+    manifest = progress.read_manifest(ticker) if own_folder else None
     folder = progress.root() / ticker
     return {
         "wall_seconds": _wall_seconds(job, result),
@@ -28,10 +30,10 @@ def compute(ticker, job, result_event, events_path=None):
         "cost_usd": result.get("cost_usd"),
         "num_turns": result.get("num_turns"),
         "fallbacks": _fallbacks(manifest),
-        "gate_passes": progress.gate_passes(folder),
-        "verdict": _verdict(folder),
+        "gate_passes": progress.gate_passes(folder) if own_folder else None,
+        "verdict": _verdict(folder) if own_folder else None,
         "resumes": job.get("resumes") or 0,
-        "stopped_at": None if job.get("kind") == "discover" else progress.stopped_at(manifest),
+        "stopped_at": None if job.get("kind") in ("discover", "update") else progress.stopped_at(manifest),
     }
 
 

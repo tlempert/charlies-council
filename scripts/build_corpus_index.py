@@ -306,12 +306,14 @@ def _read_update(date: str, fname: str) -> dict | None:
 
 
 def _latest_update(updates: list[tuple[str, str]], analysis_date: str) -> dict | None:
-    """The newest readable update dated on or after the latest analysis."""
+    """The newest readable update made against the latest analysis. An update
+    written against an older report (a council run landed the same day) only
+    describes that report and must not override the newer verdict."""
     for date, fname in sorted(updates, reverse=True):
         if date < analysis_date:
             break
         block = _read_update(date, fname)
-        if block:
+        if block and block.get('analysis_date') == analysis_date:
             return block
     return None
 
@@ -382,8 +384,8 @@ def main() -> None:
         "Sorted by verdict then date. ⚠️ = verdict >60 days old (likely stale). ✅ = currently held in portfolio.",
         "**Δ vs Prior** = how the latest verdict moved vs the previous run (↑ upgrade / ↓ downgrade / ＝ unchanged / NEW first run).",
         "",
-        "| Ticker | Held | Decision | Δ vs Prior | Buy Zone | Price @ Analysis | Conv. | Council Vote | Date | Updated | Runs | Stale |",
-        "|--------|------|----------|-----------|---------|------------------|-------|-------------|------|---------|------|-------|",
+        "| Ticker | Held | Decision | Δ vs Prior | Buy Zone | Price | Conv. | Council Vote | Date | Updated | Runs | Stale |",
+        "|--------|------|----------|-----------|---------|-------|-------|-------------|------|---------|------|-------|",
     ]
     for r in rows:
         ticker, date, runs, decision, bz, price, conv, council, stale, fname, change, updated = r

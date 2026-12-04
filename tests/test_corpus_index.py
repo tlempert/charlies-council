@@ -312,7 +312,7 @@ class TestAnUncountableReportIsNotCounted:
 
 
 class TestPriceAtAnalysisIsTheMarketPrice:
-    """The Price @ Analysis column must hold the price the memo was written at.
+    """The Price column must hold the price the memo was written at.
 
     The first "Price <currency><amount>" in the verdict used to win, so a memo
     with no labelled current-price line published a forward-looking number:
@@ -374,8 +374,8 @@ def _analysis(decision="WAIT", zone="$162-$215", price="$300.00"):
 
 
 def _update(update_date="2026-12-04", outcome="revised", decision="BUY",
-            buy_zone="$170–$226", price="$301.12", **extra):
-    block = {"ticker": "DELL", "analysis_date": "2026-11-29",
+            buy_zone="$170–$226", price="$301.12", analysis_date="2026-08-01", **extra):
+    block = {"ticker": "DELL", "analysis_date": analysis_date,
              "update_date": update_date, "path": "ledger", "outcome": outcome,
              "decision": decision, "buy_zone": buy_zone, "price": price}
     block.update(extra)
@@ -437,6 +437,15 @@ class TestUpdatesStandInForStaleReports:
         })
         assert cells[DECISION] == "**PASS**" and cells[UPDATED] == ""
 
+    def test_same_day_update_against_an_older_report_leaves_a_new_verdict_alone(self, tmp_path, monkeypatch):
+        cells = _index_row(tmp_path, monkeypatch, {
+            "DELL_Analysis_2026-09-01.md": _analysis("WAIT"),
+            "DELL_Analysis_2026-12-04.md": _analysis("PASS", zone="$100-$120", price="$250.00"),
+            "DELL_Update_2026-12-04.md": _update(analysis_date="2026-09-01", decision="BUY"),
+        })
+        assert cells[DECISION] == "**PASS**" and cells[ZONE] == "$100–$120"
+        assert cells[PRICE] == "$250.00" and cells[UPDATED] == ""
+
     def test_newest_of_two_updates_wins(self, tmp_path, monkeypatch):
         cells = _index_row(tmp_path, monkeypatch, {
             "DELL_Analysis_2026-08-01.md": _analysis("WAIT"),
@@ -451,6 +460,21 @@ class TestUpdatesStandInForStaleReports:
             "DELL_Update_2026-12-04.md": "```json update_verdict\n{not json\n```\n",
         })
         assert cells[DECISION] == "**WAIT**" and cells[UPDATED] == ""
+
+
+class TestTheBuiltHeader:
+    def test_the_price_column_is_headed_price_and_the_dashboard_still_reads_updated(self, tmp_path, monkeypatch):
+        from dashboard import corpus
+        _index_row(tmp_path, monkeypatch, {
+            "DELL_Analysis_2026-08-01.md": _analysis("WAIT"),
+            "DELL_Update_2026-12-04.md": _update(outcome="holds", decision="WAIT"),
+        })
+        text = (tmp_path / "CORPUS_INDEX.md").read_text(encoding="utf-8")
+        header = next(l for l in text.splitlines() if l.startswith("| Ticker"))
+        assert [c.strip() for c in header.strip("|").split("|")][PRICE] == "Price"
+        assert "Price @ Analysis" not in text
+        row, = corpus.load(tmp_path / "CORPUS_INDEX.md")
+        assert row["price"] == "$301.12" and row["updated"] == "2026-12-04 holds"
 
 
 class TestParseUpdate:

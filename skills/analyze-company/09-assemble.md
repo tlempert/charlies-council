@@ -94,7 +94,7 @@ Refresh `CORPUS_INDEX.md` so `portfolio-advisor` can find the new verdict withou
 cd /Users/tallempert/src-tal/investor && ./venv/bin/python3 scripts/build_corpus_index.py
 ```
 
-The index captures per-ticker: Decision, **Δ vs Prior** (how the verdict moved vs the previous run — ↑/↓/＝/NEW), Buy Zone and Price @ Analysis (currency-aware: £/$/€), Conviction, Council Vote, Date, Runs, and a >60-day stale flag. Parsing is best-effort and anchored on the verdict's `**Buy Zone: …**` / price lines.
+The index captures per-ticker: Decision, **Δ vs Prior** (how the verdict moved vs the previous run — ↑/↓/＝/NEW), Buy Zone and Price (the analysis price, or the update's price when an update re-checked it; currency-aware: £/$/€), Conviction, Council Vote, Date, Runs, and a >60-day stale flag. Parsing is best-effort and anchored on the verdict's `**Buy Zone: …**` / price lines.
 
 Record the checkpoint: `./venv/bin/python3 scripts/council_manifest.py step {TICKER} assemble done`
 

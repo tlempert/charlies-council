@@ -199,6 +199,11 @@ td.stale { opacity: .5; }
 .wl .l1, .wl .l2 { display: flex; align-items: center; gap: .5rem; }
 .wl .l2 { font-size: .78rem; margin-top: .15rem; }
 .wl .l2 .grow { opacity: .6; }
+.wl .l2.note { display: block; font-size: .85rem; opacity: .85; margin-top: .3rem; }
+details.more { margin: 0; }
+details.more > summary { list-style: none; font-size: inherit; opacity: 1; padding: 0; }
+details.more > summary::-webkit-details-marker { display: none; }
+details.more[open] > summary { display: none; }
 .dist { white-space: nowrap; font-size: .8rem; font-variant-numeric: tabular-nums;
         padding: .1rem .55rem; border-radius: 1rem; }
 .dist.in { background: rgba(46,158,91,.16); color: #2e9e5b; font-weight: 600; }
@@ -259,8 +264,6 @@ td.stale { opacity: .5; }
   ol.track { flex-wrap: wrap; }
   ol.track li { flex: 0 0 20%; }
   .experts { grid-template-columns: repeat(3, 1fr); }
-  td.note { max-width: 0; width: 100%; white-space: nowrap; overflow: hidden;
-            text-overflow: ellipsis; }
   .card .cells { font-size: .85rem; }
 }
 """
@@ -462,31 +465,42 @@ def _run_progress(store, job):
 
 
 def candidates_section(candidates):
-    """Names waiting for a run: what proposed them, why, and how their run is going."""
-    rows = []
+    """Names waiting for a run: what proposed them, why, and how their run is going.
+
+    Two lines each, like the watchlist: on a phone a note squeezed into a table
+    column showed ten characters, and the note is the reason the name is here."""
+    items = []
     for c in candidates:
         state = c["job_state"] or ""
         if state and c["job_id"]:
             state = (f"<a href=\"/jobs/{e(c['job_id'])}\" class={e(state)}>{e(state)}</a>")
         path = "/candidates/" + urllib.parse.quote(c["ticker"])
-        rows.append(f"<tr><td class=nw><b>{e(c['ticker'])}</b></td>"
-                    f"<td class=\"muted sm-hide\">{e(c['source'] or '—')}</td>"
-                    f"<td class=note title=\"{e(c['note'] or '')}\">{e(c['note'] or '')}</td>"
-                    f'<td class="nw muted sm-hide">{_day(c["added_at"])}</td>'
-                    f"<td class=nw>{state}</td>"
-                    f'<td class=nw><form class=inline method="post" action="{e(path)}/analyze">'
-                    "<button>Analyze</button></form> "
-                    f'<form class=inline method="post" action="{e(path)}/remove">'
-                    "<button>Remove</button></form></td></tr>")
-    table = ("<div class=scroll><table><tr><th>Ticker<th class=sm-hide>Source<th>Note"
-             "<th class=\"nw sm-hide\">Added<th>State<th></tr>"
-             + "".join(rows) + "</table></div>") if rows else \
+        items.append(f"<div class=wl><div class=l1><span class=grow><b>{e(c['ticker'])}</b> "
+                     f"<span class=muted>{e(c['source'] or '—')} · {_day(c['added_at'])}</span> {state}</span>"
+                     f'<form class=inline method="post" action="{e(path)}/analyze">'
+                     "<button>Analyze</button></form>"
+                     f'<form class=inline method="post" action="{e(path)}/remove">'
+                     "<button>Remove</button></form></div>"
+                     + (f'<div class="l2 note">{_note(c["note"])}</div>' if c["note"] else "")
+                     + "</div>")
+    table = "".join(items) or \
         "<p class=muted>Nothing is waiting. Ideas land here from find-candidates and scan-vic.</p>"
     return ('<form class=row method="post" action="/candidates">'
             '<input type=text name=ticker placeholder="TICKER" autocapitalize=characters '
             'autocorrect=off spellcheck=false style="flex:0 0 7rem">'
             '<input type=text name=note placeholder="why it is worth a run">'
             "<button>Add</button></form>" + table)
+
+
+NOTE_PREVIEW = 140
+
+
+def _note(text):
+    """A short note whole; a long one by its start, the rest one tap away."""
+    if len(text) <= NOTE_PREVIEW:
+        return e(text)
+    start = text[:NOTE_PREVIEW].rsplit(" ", 1)[0]
+    return f"<details class=more><summary>{e(start)} …</summary>{e(text)}</details>"
 
 
 # --- the watchlist ------------------------------------------------------------

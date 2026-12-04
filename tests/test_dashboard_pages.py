@@ -787,21 +787,32 @@ class TestThePageOnAPhone:
     def test_every_table_scrolls_sideways_inside_its_own_box(self, client, store):
         store.add_candidate("FLO", "manual", "a note")
         store.enqueue("ADBE")
-        for path in ("/ideas", "/runs"):
-            body = client.get(path)[1]
-            assert body.count("<table") == body.count("<div class=scroll><table") > 0
+        body = client.get("/runs")[1]
+        assert body.count("<table") == body.count("<div class=scroll><table") > 0
 
     def test_low_value_columns_fold_away_on_a_narrow_screen(self, client, store):
         store.add_candidate("FLO", "manual", "a note")
-        body = client.get("/ideas")[1]
+        body = client.get("/runs")[1]
         assert "sm-hide" in body
         assert "@media (max-width: 520px)" in body and ".sm-hide { display: none; }" in body
 
-    def test_a_long_candidate_note_is_one_clipped_line_with_the_whole_note_on_hover(self, client, store):
-        store.add_candidate("FLO", "manual", "a very long reason " * 10)
+    def test_a_candidate_is_a_two_line_item_with_its_note_on_a_line_of_its_own(self, client, store):
+        store.add_candidate("FLO", "find-candidates", "cheap bakery")
         body = client.get("/ideas")[1]
-        assert '<td class=note title="a very long reason' in body
-        assert "td.note {" in body and "text-overflow: ellipsis" in body
+        assert "<table" not in body
+        item = body[body.index("<div class=wl>"):]
+        assert item.index("<b>FLO</b>") < item.index("find-candidates") < item.index("cheap bakery")
+        assert '<div class="l2 note">cheap bakery</div>' in item
+
+    def test_a_long_note_shows_its_start_and_opens_whole_on_a_tap(self, client, store):
+        note = "Intrinsic Value Newsletter 2026-10-25: " + "a long reason that keeps going " * 12 + "THE END"
+        store.add_candidate("NFLX", "manual", note)
+        body = client.get("/ideas")[1]
+        more = body[body.index("<details class=more>"):body.index("</details>", body.index("<details class=more>"))]
+        summary = more[more.index("<summary>"):more.index("</summary>")]
+        assert "Intrinsic Value Newsletter" in summary and "THE END" not in summary
+        assert "THE END" in more[more.index("</summary>"):]
+        assert "details.more[open] > summary { display: none; }" in body
 
     def test_chips_are_big_enough_to_tap(self, client):
         assert "min-height: 44px" in client.get("/")[1]

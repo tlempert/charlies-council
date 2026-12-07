@@ -128,7 +128,7 @@ Before any valuation, resolve the moat question using the structured summary blo
 
 **SYNTHESIS RULE:** The flag count and the Historian's trajectory pick the row of THE MULTIPLE BAND (3+ SEVERE → Moat Uncertainty Discount; 2 SEVERE + 2 MODERATE → Cautious Quality; Casualty Trajectory >60% → `multiple_high` capped at 14x).
 
-**ALSO REQUIRED:** Cite the STRESS TEST TABLE from the dossier in your valuation section. State the revenue decline level at which FCF turns negative.
+**ALSO REQUIRED:** Cite the STRESS TEST TABLE from the dossier in your valuation section. State the revenue decline level at which the table's adjusted column turns negative, calling it by the column's own header: it is FCF only when the header says "Est. FCF (Adjusted)"; "Adj. Op. Profit (pre-tax)" is a pre-tax, pre-capex operating-profit proxy, not FCF.
 
 ## THE BULL-BEAR BALANCE (MANDATORY)
 

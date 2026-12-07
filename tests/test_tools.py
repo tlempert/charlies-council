@@ -3535,3 +3535,206 @@ class TestPricingPowerBlock:
         from modules import tools
         src = inspect.getsource(tools.build_initial_dossier)
         assert "build_pricing_power_block(" in src and "get_pricing_statements" in src
+
+
+class TestRevenueRowAfterYahooDroppedTotalRevenue:
+    """From 2026-12-08 Yahoo files revenue under 'Operating Revenue' only; every
+    'Total Revenue' read returned nothing and the dossier printed REVENUE TREND
+    N/A, 0.0% margins and no stress test, with no warning."""
+
+    def _frame(self, label, values=(33.63e9, 29.27e9, 25.67e9)):
+        import pandas as pd
+        cols = [pd.Timestamp("2025-12-31"), pd.Timestamp("2024-12-31"), pd.Timestamp("2023-12-31")]
+        return pd.DataFrame({c: [v] for c, v in zip(cols, values)}, index=[label])
+
+    def test_revenue_label_prefers_total_revenue(self):
+        import pandas as pd
+        from modules.tools import _revenue_label
+        df = pd.concat([self._frame("Total Revenue"), self._frame("Operating Revenue", (1, 2, 3))])
+        assert _revenue_label(df) == "Total Revenue"
+
+    def test_revenue_label_falls_back_to_operating_revenue(self):
+        from modules.tools import _revenue_label
+        assert _revenue_label(self._frame("Operating Revenue")) == "Operating Revenue"
+
+    def test_revenue_label_is_none_when_neither_row_exists(self):
+        from modules.tools import _revenue_label
+        assert _revenue_label(self._frame("Net Income")) is None
+        assert _revenue_label(MagicMock()) is None
+
+    def test_forensic_fallback_reads_operating_revenue(self):
+        import pandas as pd
+        from modules.tools import extract_yf_forensic
+        stock = MagicMock()
+        stock.financials = self._frame("Operating Revenue")
+        stock.balance_sheet = pd.DataFrame({c: [1.0] for c in stock.financials.columns}, index=["Goodwill"])
+        stock.cashflow = pd.DataFrame({c: [1.0] for c in stock.financials.columns},
+                                      index=["Stock Based Compensation"])
+        assert extract_yf_forensic(stock, {})['latest']['revenue'] == 33.63e9
+
+    def test_margin_history_reads_operating_revenue(self):
+        from modules.tools import yf_margin_history
+        stock = MagicMock()
+        stock.financials = self._frame("Operating Revenue")
+        hist = yf_margin_history(stock, "PLN")
+        assert hist["rows"][0]["revenue"] == 33.63e9
+
+    def test_cash_conversion_reads_operating_revenue(self):
+        import pandas as pd
+        from modules.tools import build_cash_conversion
+        q_income = self._frame("Operating Revenue", (5.87e9, 5.60e9, 5.41e9))
+        q_cashflow = pd.DataFrame({c: {'Operating Cash Flow': 2e9, 'Capital Expenditure': -0.1e9}
+                                   for c in q_income.columns})
+        assert "$5.87B" in build_cash_conversion(q_cashflow, q_income)
+
+    def test_empty_quarter_is_judged_by_operating_revenue(self):
+        import pandas as pd
+        from modules.tools import _drop_empty_quarters
+        cols = [pd.Timestamp("2026-09-30"), pd.Timestamp("2026-06-30")]
+        df = pd.DataFrame({cols[0]: [float('nan'), 0.5], cols[1]: [5e9, 0.4]},
+                          index=["Operating Revenue", "Basic EPS"])
+        assert list(_drop_empty_quarters(df).columns) == [cols[1]]
+
+    def test_financial_physics_margin_reads_operating_revenue(self):
+        import pandas as pd
+        from modules.tools import get_advanced_valuations
+        cols = [pd.Timestamp("2025-12-31"), pd.Timestamp("2024-12-31")]
+        stock = MagicMock()
+        stock.financials = pd.DataFrame({c: [10e9, 1e9, 1.2e9] for c in cols},
+                                        index=["Operating Revenue", "Net Income", "EBIT"])
+        stock.balance_sheet = pd.DataFrame({c: [5e9, 1e9, 1e9] for c in cols},
+                                           index=["Stockholders Equity", "Total Debt", "Cash And Cash Equivalents"])
+        stock.cashflow = pd.DataFrame({c: [1.5e9, -0.3e9] for c in cols},
+                                      index=["Operating Cash Flow", "Capital Expenditure"])
+        stock.quarterly_financials = pd.DataFrame()
+        stock.quarterly_cashflow = pd.DataFrame()
+        info = {"currency": "USD", "currentPrice": 10.0, "marketCap": 10e9, "sharesOutstanding": 1e9}
+        report = get_advanced_valuations("TEST", info, stock)
+        row = [l for l in report.split("\n") if l.strip().startswith("| 2025")][0]
+        assert "10.0%" in row
+
+
+class TestDossierRevenueAfterYahooDroppedTotalRevenue:
+    def _stock(self, label):
+        import pandas as pd
+        stock = MagicMock()
+        stock.info = {"currentPrice": 100, "longName": "Dino Polska", "currency": "PLN"}
+        cols = [pd.Timestamp("2025-12-31"), pd.Timestamp("2024-12-31"), pd.Timestamp("2023-12-31")]
+        stock.financials = pd.DataFrame({c: [v] for c, v in zip(cols, (33.63e9, 29.27e9, 25.67e9))},
+                                        index=[label])
+        stock.quarterly_financials = pd.DataFrame(
+            {pd.Timestamp("2025-09-30"): [8.9e9], pd.Timestamp("2025-06-30"): [8.5e9]}, index=[label])
+        return stock
+
+    def _build(self, stock, mocks):
+        from modules.tools import build_initial_dossier
+        TestBuildInitialDossier()._setup_defaults(*mocks[:14])
+        mocks[0].return_value = (stock, stock.info)
+        return build_initial_dossier("DNP.WA")
+
+    @_dossier_patches
+    def test_revenue_trend_reads_operating_revenue(self, *mocks):
+        result = self._build(self._stock("Operating Revenue"), mocks)
+        trend = [l for l in result.split("\n") if "REVENUE TREND" in l][0]
+        assert "25.7B" in trend and "33.6B" in trend
+        assert "DATA WARNING" not in trend
+
+    @_dossier_patches
+    def test_earnings_velocity_reads_operating_revenue(self, *mocks):
+        result = self._build(self._stock("Operating Revenue"), mocks)
+        assert "8.9B" in result
+
+    @_dossier_patches
+    def test_missing_revenue_row_raises_a_data_warning(self, *mocks):
+        result = self._build(self._stock("Net Income"), mocks)
+        trend = [l for l in result.split("\n") if "REVENUE TREND" in l][0]
+        assert "DATA WARNING" in trend
+
+
+class TestStressTestUsesTotalOperatingExpense:
+    """Yahoo's SG&A is a fraction of opex for many non-US filers. DNP.WA FY2025:
+    SG&A 1.25B of 5.85B opex, so the table showed a 6.66B base profit (19.8%)
+    against 2.06B reported operating income, and break-even at -70%."""
+
+    def _dnp(self, with_opex=True):
+        row = {'revenue': 33.634e9, 'cost_of_goods_sold': 25.723e9,
+               'sga_expense': 1.249e9, 'rd_expense': 0, 'sbc': 0,
+               'operating_income': 2.058e9}
+        if with_opex:
+            row['operating_expense'] = 5.853e9
+        prior = {'revenue': 29.274e9, 'cost_of_goods_sold': 22.463e9,
+                 'sga_expense': 1.097e9, 'rd_expense': 0, 'sbc': 0,
+                 'operating_income': 1.919e9, 'operating_expense': 4.892e9}
+        return {'sorted_dates': ['2025-12-31', '2024-12-31'],
+                'yearly': {'2025-12-31': row, '2024-12-31': prior}, 'latest': row}
+
+    def _adjusted(self, table, label):
+        row = [l for l in table.split('\n') if l.strip().startswith(f'| {label}')][0]
+        return float(row.split('|')[4].strip().lstrip('zł$').rstrip('B'))
+
+    def test_base_adjusted_profit_lands_on_reported_operating_income(self):
+        from modules.tools import build_stress_test_table
+        table = build_stress_test_table(self._dnp(), '$')
+        assert abs(self._adjusted(table, 'Base') - 2.06) < 0.05
+
+    def test_anchored_base_still_equals_actual_fcf(self):
+        from modules.tools import build_stress_test_table
+        table = build_stress_test_table(self._dnp(), '$', actual_fcf=1.5e9)
+        assert self._adjusted(table, 'Base') == 1.5
+
+    def test_break_even_decline_is_nowhere_near_minus_seventy(self):
+        from modules.tools import build_stress_test_table
+        table = build_stress_test_table(self._dnp(), '$')
+        pct = int(re.search(r'at approximately (-\d+)% revenue decline', table).group(1))
+        assert pct >= -35
+
+    def test_falls_back_to_sga_when_operating_expense_is_missing(self):
+        from modules.tools import build_stress_test_table
+        table = build_stress_test_table(self._dnp(with_opex=False), '$')
+        assert abs(self._adjusted(table, 'Base') - 6.66) < 0.05
+
+    def test_us_filer_whose_opex_is_rd_plus_sga_is_unchanged(self):
+        from modules.tools import build_stress_test_table
+        row = {'revenue': 52.853e9, 'cost_of_goods_sold': 34.478e9,
+               'rd_expense': 13.774e9, 'sga_expense': 4.624e9, 'sbc': 3.0e9}
+        plain = {'sorted_dates': ['2025-12-31'], 'yearly': {'2025-12-31': row}, 'latest': row}
+        with_opex = dict(row, operating_expense=18.398e9)
+        opex = {'sorted_dates': ['2025-12-31'], 'yearly': {'2025-12-31': with_opex}, 'latest': with_opex}
+        assert build_stress_test_table(opex, '$') == build_stress_test_table(plain, '$')
+
+    def test_forensic_fallback_carries_operating_expense(self):
+        import pandas as pd
+        from modules.tools import extract_yf_forensic
+        col = pd.Timestamp("2025-12-31")
+        stock = MagicMock()
+        stock.financials = pd.DataFrame({col: [33.634e9, 1.249e9, 5.853e9]},
+                                        index=["Operating Revenue", "Selling General And Administration",
+                                               "Operating Expense"])
+        stock.balance_sheet = pd.DataFrame({col: [1.0]}, index=["Goodwill"])
+        stock.cashflow = pd.DataFrame({col: [1.0]}, index=["Depreciation And Amortization"])
+        assert extract_yf_forensic(stock, {})['latest']['operating_expense'] == 5.853e9
+
+
+class TestOpexBlockNamesItsSourceAndCurrency:
+    """The block printed '(SEC XBRL)' and '$' for every company, including a
+    PLN-reporting Warsaw listing whose figures came from yfinance."""
+
+    def _pln(self):
+        return {'yearly': {'2025-12-31': {'rd_expense': 0, 'sga_expense': 1.249e9}},
+                'sorted_dates': ['2025-12-31'], 'latest': {}, 'source': 'yfinance'}
+
+    def test_yfinance_data_is_labelled_yfinance(self):
+        from modules.tools import format_opex_breakdown
+        block = format_opex_breakdown(self._pln(), c_sym='zł')
+        assert "(YFINANCE)" in block and "SEC XBRL" not in block
+
+    def test_amounts_carry_the_company_currency(self):
+        from modules.tools import format_opex_breakdown
+        block = format_opex_breakdown(self._pln(), c_sym='zł')
+        assert "zł1.25B" in block and "$" not in block
+
+    def test_sec_data_keeps_its_label_and_dollars(self):
+        from modules.tools import format_opex_breakdown
+        block = format_opex_breakdown({'yearly': {'2025-01-01': {'rd_expense': 4e9, 'sga_expense': 3e9}},
+                                       'sorted_dates': ['2025-01-01'], 'latest': {}})
+        assert "(SEC XBRL)" in block and "$4.00B" in block

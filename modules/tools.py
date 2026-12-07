@@ -57,6 +57,20 @@ def _parse_owner_yield(val_report):
         return None
 
 
+def _revenue_label(df):
+    """The row yfinance files revenue under: 'Total Revenue' when it carries
+    figures, else 'Operating Revenue'. On 2026-12-08 Yahoo dropped 'Total
+    Revenue' for every ticker; every read of it came back empty and the dossier
+    printed REVENUE TREND N/A, 0.0% margins and no stress test, silently.
+    None when neither row is there."""
+    if not isinstance(df, pd.DataFrame):
+        return None
+    for label in ('Total Revenue', 'Operating Revenue'):
+        if label in df.index and df.loc[label].notna().any():
+            return label
+    return None
+
+
 def _drop_empty_quarters(df):
     """Drop all-NaN quarter columns yfinance emits as placeholders for a quarter
     that was reported but not yet populated (ADBE 2026-08-31, three days after
@@ -67,7 +81,7 @@ def _drop_empty_quarters(df):
     # The placeholder is not all-NaN: it carries EPS and share counts from the
     # release while revenue, net income and cash flow are still empty. Judge a
     # quarter by its flow rows, not by whether any cell is filled.
-    keys = [k for k in ('Total Revenue', 'Net Income', 'Operating Cash Flow') if k in df.index]
+    keys = [k for k in (_revenue_label(df), 'Net Income', 'Operating Cash Flow') if k and k in df.index]
     if not keys:
         return df.dropna(axis=1, how='all')
     return df.loc[:, df.loc[keys].notna().any(axis=0)]
@@ -314,7 +328,8 @@ def get_advanced_valuations(ticker, info, stock):
         try:
             has_quarters = not q_income.empty and not q_cashflow.empty
             if has_quarters:
-                ttm_rev = q_income.loc['Total Revenue'].iloc[:4].sum() if 'Total Revenue' in q_income.index else 0
+                q_rev_label = _revenue_label(q_income)
+                ttm_rev = q_income.loc[q_rev_label].iloc[:4].sum() if q_rev_label else 0
                 ttm_net = q_income.loc['Net Income'].iloc[:4].sum() if 'Net Income' in q_income.index else 0
                 ttm_ocf = q_cashflow.loc['Operating Cash Flow'].iloc[:4].sum() if 'Operating Cash Flow' in q_cashflow.index else 0
                 ttm_capex = abs(q_cashflow.loc['Capital Expenditure'].iloc[:4].sum()) if 'Capital Expenditure' in q_cashflow.index else 0
@@ -359,12 +374,13 @@ def get_advanced_valuations(ticker, info, stock):
         except Exception as e: print(f"Warning: TTM Skipped ({e})")
 
         # 4. ANNUAL HISTORY
+        rev_label = _revenue_label(income)
         years = income.columns 
         for date in years[:5]: 
             try:
                 year_str = date.strftime('%Y')
                 
-                rev = get_val(income, 'Total Revenue', date)
+                rev = get_val(income, rev_label, date)
                 net_income = get_val(income, 'Net Income', date)
                 ocf = get_val(cashflow, 'Operating Cash Flow', date)
                 capex = abs(get_val(cashflow, 'Capital Expenditure', date))
@@ -405,7 +421,7 @@ def get_advanced_valuations(ticker, info, stock):
             latest_ebitda = get_val(income, 'EBITDA') or get_val(income, 'Normalized EBITDA')
             latest_net = get_val(income, 'Net Income')
             if latest_ebitda > 0 and latest_net < 0:
-                latest_rev = get_val(income, 'Total Revenue')
+                latest_rev = get_val(income, rev_label)
                 ebitda_margin = (latest_ebitda / latest_rev * 100) if latest_rev > 0 else 0
                 ebitda_note = f"\n        ⚠️ EBITDA: {c_sym}{latest_ebitda/1e9:.2f}B ({ebitda_margin:.0f}% margin) — Net Income is negative but operating cash generation is positive"
         except Exception:
@@ -1190,11 +1206,12 @@ def extract_yf_forensic(stock, info):
     for date in fin.columns[:5]:  # Up to 5 years
         year_key = date.strftime('%Y-%m-%d')
         d = {}
-        d['revenue'] = safe_get(fin, 'Total Revenue', date)
+        d['revenue'] = safe_get(fin, _revenue_label(fin), date)
         d['net_income'] = safe_get(fin, 'Net Income', date)
         d['operating_income'] = safe_get(fin, 'Operating Income', date) or safe_get(fin, 'EBIT', date)
         d['sga_expense'] = safe_get(fin, 'Selling General And Administration', date)
         d['rd_expense'] = safe_get(fin, 'Research And Development', date)
+        d['operating_expense'] = safe_get(fin, 'Operating Expense', date)
         d['gross_profit'] = safe_get(fin, 'Gross Profit', date)
 
         # Balance sheet
@@ -1465,7 +1482,7 @@ def _parse_sbc_by_dept(sbc_text):
     return result
 
 
-def format_opex_breakdown(xbrl_data, sbc_allocation_text=None):
+def format_opex_breakdown(xbrl_data, sbc_allocation_text=None, c_sym='$'):
     """Format operating expense breakdown, with SBC subtracted to show cash OpEx."""
     if not xbrl_data:
         return ""
@@ -1484,7 +1501,7 @@ def format_opex_breakdown(xbrl_data, sbc_allocation_text=None):
     sbc_dept = _parse_sbc_by_dept(sbc_allocation_text) if sbc_allocation_text else {}
 
     lines = []
-    lines.append("--- 💼 OPEX BREAKDOWN (SEC XBRL) ---")
+    lines.append(f"--- 💼 OPEX BREAKDOWN ({xbrl_data.get('source', 'SEC XBRL').upper()}) ---")
     lines.append("| YEAR | R&D | SGA | R&D ex-SBC* | SGA ex-SBC* |")
     lines.append("|------|-----|-----|-------------|-------------|")
     for date in dates:
@@ -1493,14 +1510,14 @@ def format_opex_breakdown(xbrl_data, sbc_allocation_text=None):
         rd = d.get('rd_expense', 0)
         sga = d.get('sga_expense', 0)
         # Only apply SBC subtraction for the latest year (textblock data is typically latest only)
-        rd_str = f"${rd/1e9:.2f}B" if rd else "N/A"
-        sga_str = f"${sga/1e9:.2f}B" if sga else "N/A"
+        rd_str = f"{c_sym}{rd/1e9:.2f}B" if rd else "N/A"
+        sga_str = f"{c_sym}{sga/1e9:.2f}B" if sga else "N/A"
 
         if date == dates[0] and sbc_dept:
             rd_ex = rd - sbc_dept.get('rd', 0) * 1e6 if rd else 0
             sga_ex = sga - (sbc_dept.get('sm', 0) + sbc_dept.get('ga', 0)) * 1e6 if sga else 0
-            rd_ex_str = f"${rd_ex/1e9:.2f}B" if rd_ex else "N/A"
-            sga_ex_str = f"${sga_ex/1e9:.2f}B" if sga_ex else "N/A"
+            rd_ex_str = f"{c_sym}{rd_ex/1e9:.2f}B" if rd_ex else "N/A"
+            sga_ex_str = f"{c_sym}{sga_ex/1e9:.2f}B" if sga_ex else "N/A"
         else:
             rd_ex_str = "-"
             sga_ex_str = "-"
@@ -2076,13 +2093,14 @@ def yf_margin_history(stock, currency, years=5):
     SEC filing (RMS.PA, MC.PA). None when yfinance has nothing."""
     try:
         fin = stock.financials
-        if not isinstance(fin, pd.DataFrame) or fin.empty or "Total Revenue" not in fin.index:
+        rev_label = _revenue_label(fin)
+        if rev_label is None:
             return None
 
         def cell(label, col):
             v = fin.loc[label, col] if label in fin.index else None
             return None if v is None or pd.isna(v) else float(v)
-        rows = [{"end": str(col)[:10], "revenue": cell("Total Revenue", col),
+        rows = [{"end": str(col)[:10], "revenue": cell(rev_label, col),
                  "gross_profit": cell("Gross Profit", col), "gross_derived": False,
                  "operating_income": cell("Operating Income", col)} for col in fin.columns]
         rows = [r for r in rows if any(r[k] is not None for k in ("revenue", "gross_profit", "operating_income"))]
@@ -2617,6 +2635,15 @@ def build_stress_test_table(forensic_data, c_sym='$', is_lender=False, actual_fc
         rd = d0.get('rd_expense', 0)
         sbc = d0.get('sbc', 0)
         cogs = d0.get('cost_of_goods_sold', 0)
+    # Yahoo's SG&A is a fraction of opex for many non-US filers (DNP.WA FY2025:
+    # 1.25B of 5.85B, so the base row read 6.66B against 2.06B operating income).
+    # 'Operating Expense' is the whole of it and already holds R&D and SG&A
+    # (INTC: 13.77B + 4.62B = 18.40B), so the remainder joins SG&A's stickiness.
+    opex_row = latest if latest.get('operating_expense') else (
+        forensic_data['yearly'].get(dates[0], {}) if dates else {})
+    opex = opex_row.get('operating_expense', 0) or 0
+    if opex > rd + sga:
+        sga = opex - rd
 
     # Simple model (backward compat): SGA as fixed
     if revenue > 0 and sga > 0:
@@ -2808,7 +2835,7 @@ def build_cash_conversion(q_cashflow, q_income, c_sym='$', fx_rate=1.0):
             are period-end Timestamps, most recent first. Rows include
             'Operating Cash Flow' and 'Capital Expenditure' (negative).
         q_income: stock.quarterly_financials (yfinance DataFrame), same
-            column convention. Row 'Total Revenue'.
+            column convention. Row 'Total Revenue' or 'Operating Revenue'.
         c_sym: Currency symbol.
         fx_rate: Multiplier applied to all filing-currency values.
 
@@ -2820,7 +2847,8 @@ def build_cash_conversion(q_cashflow, q_income, c_sym='$', fx_rate=1.0):
         return ""
     if not {'Operating Cash Flow', 'Capital Expenditure'}.issubset(set(q_cashflow.index)):
         return ""
-    if 'Total Revenue' not in q_income.index:
+    rev_label = _revenue_label(q_income)
+    if rev_label is None:
         return ""
 
     cols = list(q_cashflow.columns)
@@ -2852,14 +2880,14 @@ def build_cash_conversion(q_cashflow, q_income, c_sym='$', fx_rate=1.0):
     latest_rev_yoy = latest_ocf_yoy = None
 
     for i, col in enumerate(quarters):
-        rev = _val(q_income, 'Total Revenue', col)
+        rev = _val(q_income, rev_label, col)
         ocf = _val(q_cashflow, 'Operating Cash Flow', col)
         capex = _val(q_cashflow, 'Capital Expenditure', col)
         fcf = (ocf - abs(capex)) if (ocf is not None and capex is not None) else None
         fcf_rev = (fcf / rev * 100) if (fcf is not None and rev) else None
 
         prior_col = cols[i + 4] if i + 4 < len(cols) else None
-        rev_prior = _val(q_income, 'Total Revenue', prior_col) if prior_col is not None else None
+        rev_prior = _val(q_income, rev_label, prior_col) if prior_col is not None else None
         ocf_prior = _val(q_cashflow, 'Operating Cash Flow', prior_col) if prior_col is not None else None
         rev_yoy = _yoy(rev, rev_prior)
         ocf_yoy = _yoy(ocf, ocf_prior)
@@ -3249,7 +3277,7 @@ def _extract_company_metrics(ticker_str):
 
         # Revenue and growth
         try:
-            revs = fin.loc['Total Revenue'].iloc[:2]
+            revs = fin.loc[_revenue_label(fin)].iloc[:2]
             revenue = revs.iloc[0]
             rev_prior = revs.iloc[1]
             rev_growth = (revenue - rev_prior) / rev_prior if rev_prior > 0 else 0
@@ -3455,8 +3483,9 @@ def build_initial_dossier(ticker):
         quarterly_revenues, quarter_labels = [], []
         try:
             q_fin = stock.quarterly_financials
-            if q_fin is not None and 'Total Revenue' in q_fin.index:
-                for col, v in q_fin.loc['Total Revenue'].iloc[:4].items():
+            q_rev_label = _revenue_label(q_fin)
+            if q_rev_label:
+                for col, v in q_fin.loc[q_rev_label].iloc[:4].items():
                     if v > 0:
                         quarterly_revenues.append(v)
                         quarter_labels.append(str(col)[:10])  # Timestamp -> YYYY-MM-DD
@@ -3619,7 +3648,7 @@ def build_initial_dossier(ticker):
     textblocks_dict = sec_result.get('textblocks', {}) if sec_result else {}
     textblocks = format_textblocks(textblocks_dict)
     buyback_block = format_buyback_analysis(forensic_data)
-    opex_block = format_opex_breakdown(forensic_data, textblocks_dict.get('sbc_allocation', ''))
+    opex_block = format_opex_breakdown(forensic_data, textblocks_dict.get('sbc_allocation', ''), c_sym)
 
     # Scan MD&A for NRR mentions
     nrr_from_mda = _scan_for_nrr(item7)
@@ -3630,11 +3659,15 @@ def build_initial_dossier(ticker):
     else:
         strategy_section = f"--- TRANSCRIPTS & STRATEGY (TAVILY) ---\n{transcript}"
 
+    rev_label = _revenue_label(stock.financials)
     try:
-        revs = stock.financials.loc['Total Revenue'].iloc[:3][::-1]
+        revs = stock.financials.loc[rev_label].iloc[:3][::-1]
         trend_line = " -> ".join([f"{c_sym}{x * _fx_rate/1e9:.1f}B" for x in revs])
     except Exception:
         trend_line = "N/A"
+    if rev_label is None:
+        trend_line = ("N/A — ⚠️ DATA WARNING: no revenue row in yfinance financials "
+                      "(neither 'Total Revenue' nor 'Operating Revenue'); margins and stress test are blank.")
 
     # Compute key_metrics for HTML dashboard hero card
     key_metrics = {

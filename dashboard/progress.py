@@ -35,6 +35,58 @@ def root():
     return Path(os.environ.get("COUNCIL_ROOT") or "/tmp/silicon_council")
 
 
+def update_root():
+    return Path(os.environ.get("COUNCIL_UPDATE_ROOT") or "/tmp/council_update")
+
+
+def update_steps(ticker, since, now=None):
+    """The six steps of an update, read off the files skills/update-company leaves.
+
+    A step is done once its file exists; once one is, the first step not done is
+    in flight, timed from the previous step's file. The folder is reused per ticker, so a
+    file older than `since` (the job's first start) is an earlier update's."""
+    folder = update_root() / ticker.upper()
+    now = time.time() if now is None else now
+
+    def mark(name):
+        try:
+            mtime = (folder / name).stat().st_mtime
+        except OSError:
+            return None
+        return mtime if since is not None and mtime >= since else None
+
+    path = None
+    if mark("meta.json") is not None:
+        try:
+            path = json.loads((folder / "meta.json").read_text(encoding="utf-8")).get("path")
+        except (OSError, ValueError, AttributeError):
+            pass
+    triage = path == "triage"
+    plan = [("report", "Report found", "meta.json"),
+            ("dossier", "Dossier built", "dossier.txt"),
+            ("changed", "What changed", "facts.md"),
+            ("rescore", "Triaged" if triage else "Re-scored",
+             "verdict_t.json" if triage else "inputs.json"),
+            ("crosscheck", "Cross-check", None if triage else "crosscheck.json"),
+            ("note", "Note written", "block.md")]
+    out, previous, current = [], None, False
+    for name, label, filename in plan:
+        if filename is None:
+            out.append({"name": name, "label": label, "status": "skipped", "elapsed": None})
+            continue
+        done = mark(filename)
+        if done is not None:
+            status, elapsed = "done", done - (previous or since)
+            previous = done
+        elif previous is not None and not current:      # nothing on disk yet: all pending
+            current = True
+            status, elapsed = "started", now - previous
+        else:
+            status, elapsed = "pending", None
+        out.append({"name": name, "label": label, "status": status, "elapsed": elapsed})
+    return out
+
+
 def read_manifest(ticker):
     try:
         with open(root() / ticker / "manifest.json", encoding="utf-8") as f:

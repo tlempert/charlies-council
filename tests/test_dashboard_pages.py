@@ -1553,12 +1553,12 @@ class TestTheUpdateFlow:
         job_id = store.enqueue_update("ADBE")
         store.mark_running(job_id, "sess-u")
         page_ = client.get(f"/jobs/{job_id}")[1]
-        assert "<ol class=track>" not in page_ and "Cancel run" in page_ and "status.json" in page_
+        assert "Forensic search" not in page_ and "Cancel run" in page_ and "status.json" in page_
         for path in ("/", "/runs"):
             body = client.get(path)[1]
             assert "ADBE update" in body and "<span class=bar>" not in body
         status = json.loads(client.get(f"/jobs/{job_id}/status.json")[1])
-        assert status["steps"] == [] and status["workers"] == []
+        assert [s["name"] for s in status["steps"]] == UPDATE_STEP_NAMES and status["workers"] == []
 
     def test_the_run_history_labels_an_update(self, client, store):
         self.finished_update(store)
@@ -1591,3 +1591,114 @@ class TestTheUpdateFlow:
         assert "updated 2026-11-30 (holds)" in watchlist
         assert "updated 2026-12-01 (triaged_no)" in watchlist
         assert "updated 2026-11-30 (holds)" in self.box(body)
+
+
+UPDATE_STEP_NAMES = ["report", "dossier", "changed", "rescore", "crosscheck", "note"]
+
+
+class TestARunningUpdate:
+    """While an update runs, its page ticks off the files the skill leaves behind."""
+
+    @pytest.fixture
+    def update_root(self, tmp_path, monkeypatch):
+        root = tmp_path / "council_update"
+        root.mkdir()
+        monkeypatch.setenv("COUNCIL_UPDATE_ROOT", str(root))
+        return root
+
+    def running(self, store, ticker="ACN"):
+        job_id = store.enqueue_update(ticker)
+        store.mark_running(job_id, "sess-u")
+        return job_id
+
+    def leave(self, root, ticker, files, ago):
+        """Write the skill's files, each `ago` seconds old (a dict name -> seconds)."""
+        folder = root / ticker
+        folder.mkdir(exist_ok=True)
+        for name, seconds in ago.items():
+            path = folder / name
+            path.write_text(files.get(name, "x"), encoding="utf-8")
+            when = time.time() - seconds
+            os.utime(path, (when, when))
+
+    def steps(self, client, job_id):
+        return {s["name"]: s for s in json.loads(client.get(f"/jobs/{job_id}/status.json")[1])["steps"]}
+
+    def test_an_update_with_no_folder_yet_shows_six_pending_steps(self, client, store, update_root):
+        job_id = self.running(store)
+        body = client.get(f"/jobs/{job_id}")[1]
+        track = body[body.index("<ol class=track>"):body.index("</ol>", body.index("<ol class=track>"))]
+        assert track.count('class="pending"') == 6
+        for label in ("Report found", "Dossier built", "What changed", "Re-scored",
+                      "Cross-check", "Note written"):
+            assert label in track
+        assert [s["status"] for s in self.steps(client, job_id).values()] == ["pending"] * 6
+
+    def test_a_ledger_update_past_what_changed_is_re_scoring(self, client, store, update_root):
+        job_id = self.running(store, "RMV.L")
+        backdate(store, job_id, 900)
+        self.leave(update_root, "RMV.L", {"meta.json": json.dumps({"path": "ledger"})},
+                   {"meta.json": 840, "dossier.txt": 600, "facts.md": 300})
+        steps = self.steps(client, job_id)
+        assert [steps[n]["status"] for n in UPDATE_STEP_NAMES] == \
+            ["done", "done", "done", "started", "pending", "pending"]
+        assert steps["rescore"]["label"] == "Re-scored"
+        assert steps["dossier"]["text"] == "4m 00s"
+        assert steps["rescore"]["text"].startswith("5m")
+        assert '<li id="step-rescore" class="started">' in client.get(f"/jobs/{job_id}")[1]
+
+    def test_a_cross_check_in_flight_shows_its_own_clock(self, client, store, update_root):
+        job_id = self.running(store)
+        backdate(store, job_id, 3600)
+        self.leave(update_root, "ACN", {"meta.json": json.dumps({"path": "ledger"})},
+                   {"meta.json": 3000, "dossier.txt": 2900, "facts.md": 2500, "price.json": 2400,
+                    "move.json": 2400, "inputs.json": 1800, "crosscheck.log": 1790})
+        steps = self.steps(client, job_id)
+        assert steps["rescore"]["status"] == "done"
+        assert steps["crosscheck"]["status"] == "started"
+        assert steps["crosscheck"]["text"].startswith("30m")
+
+    def test_a_triage_update_says_triaged_and_skips_the_cross_check(self, client, store, update_root):
+        job_id = self.running(store)
+        backdate(store, job_id, 600)
+        self.leave(update_root, "ACN", {"meta.json": json.dumps({"path": "triage"})},
+                   {"meta.json": 500, "dossier.txt": 400, "facts.md": 300, "triage.md": 200,
+                    "verdict_t.json": 100})
+        steps = self.steps(client, job_id)
+        assert [steps[n]["status"] for n in UPDATE_STEP_NAMES] == \
+            ["done", "done", "done", "done", "skipped", "started"]
+        assert steps["rescore"]["label"] == "Triaged"
+        body = client.get(f"/jobs/{job_id}")[1]
+        assert "Triaged" in body and "Re-scored" not in body
+
+    def test_files_left_by_an_earlier_update_are_not_progress(self, client, store, update_root):
+        self.leave(update_root, "ACN", {"meta.json": json.dumps({"path": "ledger"})},
+                   {"meta.json": 900, "dossier.txt": 900, "facts.md": 900, "inputs.json": 900,
+                    "crosscheck.json": 900, "block.md": 900})
+        job_id = self.running(store)
+        assert [s["status"] for s in self.steps(client, job_id).values()] == ["pending"] * 6
+
+    def test_a_queued_update_shows_no_checklist(self, client, store, update_root):
+        job_id = store.enqueue_update("ACN")
+        assert "<ol class=track>" not in client.get(f"/jobs/{job_id}")[1]
+
+    def test_a_finished_update_keeps_its_outcome_card_and_no_checklist(
+            self, client, store, update_root, tmp_path):
+        reports = tmp_path / "reports"
+        client.config["reports_dir"] = str(reports)
+        job_id = self.running(store)
+        backdate(store, job_id, 600)
+        self.leave(update_root, "ACN", {"meta.json": json.dumps({"path": "ledger"})},
+                   {"meta.json": 500, "dossier.txt": 400})
+        store.finish(job_id, "done")
+        write_update_note(reports, "ACN", {"outcome": "holds", "decision": "BUY", "buy_zone": "$1–$2"})
+        body = client.get(f"/jobs/{job_id}")[1]
+        assert "<div class=card>" in body and "verdict and zone hold" in body
+        assert "<ol class=track>" not in body and "Report found" not in body
+
+
+def backdate(store, job_id, seconds):
+    """Move a running job's start `seconds` into the past."""
+    when = time.time() - seconds
+    store.db.execute("UPDATE jobs SET started_at = ?, first_started_at = ? WHERE id = ?",
+                     (when, when, job_id))

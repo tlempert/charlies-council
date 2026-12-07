@@ -740,7 +740,10 @@ setInterval(function () {
     set('fallbacks', s.fallbacks);
     s.steps.forEach(function (st) {
       var li = document.getElementById('step-' + st.name);
-      if (li) { li.className = st.status; li.lastElementChild.textContent = st.text; }
+      if (li) {
+        li.className = st.status; li.lastElementChild.textContent = st.text;
+        li.querySelector('.lbl').textContent = st.label;
+      }
     });
     s.workers.forEach(function (w) {
       var cell = document.getElementById('exp-' + w.key);
@@ -907,11 +910,17 @@ def _update_page(store, job, reports_dir=None):
                 f"<p class=muted>elapsed <span id=elapsed>{_ago(elapsed_of(job))}</span></p>")
     if job["error"]:
         head += f"<div class=err>{e(job['error'])}</div>"
+    if job["state"] == "running":
+        head += section("progress", "Progress", _track(_update_steps(job)))
     if active:
         head += (f'<form method="post" action="/jobs/{e(job["id"])}/cancel" style="margin:.5rem 0">'
                  "<button>Cancel run</button></form>")
     return page(f"{label} — council",
                 head + (POLL_JS.replace("@STATE@", job["state"]) if active else ""), tab="/runs")
+
+
+def _update_steps(job):
+    return progress.update_steps(job["ticker"], store_mod.first_start(job))
 
 
 def _update_card(job, found):
@@ -959,14 +968,17 @@ def _pipeline_body(snapshot, active, timings=True):
     """Eleven checkpoints on one track, then the twelve seats, then the raw clock.
     Open while the run is live; once it has settled, the outcome is said elsewhere."""
     gate = snapshot["gate_passes"]
-    track = "".join(f'<li id="step-{e(s["name"])}" class="{_step_class(s)}"{_step_title(s)}><i></i>'
-                    f'<span class=lbl>{e(s["label"])}</span>'
-                    f'<span class=t>{e(_step_time(s, gate))}</span></li>'
-                    for s in snapshot["steps"])
     gone = not active and all(s["status"] == "pending" for s in snapshot["steps"])
-    return section("pipeline", "Pipeline", "<ol class=track>" + track + "</ol>"
+    return section("pipeline", "Pipeline", _track(snapshot["steps"], gate)
                    + _experts_grid(snapshot) + (_timings(snapshot["steps"], gate) if timings else ""),
                    opened=active, note="step record no longer on disk" if gone else "")
+
+
+def _track(steps, gate_passes=0):
+    return "<ol class=track>" + "".join(
+        f'<li id="step-{e(s["name"])}" class="{_step_class(s)}"{_step_title(s)}><i></i>'
+        f'<span class=lbl>{e(s["label"])}</span>'
+        f'<span class=t>{e(_step_time(s, gate_passes))}</span></li>' for s in steps) + "</ol>"
 
 
 def _step_class(step):
@@ -1232,9 +1244,10 @@ class _Handler(BaseHTTPRequestHandler):
 
 def status_of(store, job):
     """What the job page polls for every five seconds while a run is live.
-    Only an analysis has steps: the ticker's manifest is never a scan's or an update's."""
+    An analysis reads the ticker's manifest; a running update reads its own folder."""
     snapshot = progress.snapshot(job["ticker"]) if _is_analysis(job) else \
-        {"current": None, "gate_passes": 0, "steps": [], "workers": []}
+        {"current": None, "gate_passes": 0, "workers": [],
+         "steps": _update_steps(job) if job["kind"] == "update" and job["state"] == "running" else []}
     return {
         "id": job["id"], "ticker": job["ticker"], "kind": job["kind"], "state": job["state"],
         "current": snapshot["current"], "gate_passes": snapshot["gate_passes"],

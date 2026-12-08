@@ -799,8 +799,8 @@ class TestStressTestModel:
         result = build_stress_test_table(data, '$')
         assert 'derived' in result.lower() or 'stickiness' in result.lower() or 'decline' in result.lower()
 
-    def test_adjusted_fcf_lower_than_simple_at_minus_30(self):
-        """Adjusted FCF should show more compression than simple at -30%."""
+    def test_table_shows_a_minus_thirty_percent_scenario(self):
+        """The deepest scenario row is present."""
         from modules.tools import build_stress_test_table
         data = self._make_forensic_data({
             '2026-01-25': {'revenue': 216e9, 'sga_expense': 4.6e9, 'rd_expense': 18.5e9,
@@ -1905,7 +1905,7 @@ class TestStressTestAnchoredToActualFcf:
     def _base_adjusted(self, table):
         row = [l for l in table.split('\n') if '| Base' in l][0]
         cells = [c.strip() for c in row.split('|')]
-        return cells[4]  # Adjusted column
+        return cells[3]  # Adjusted column
 
     def test_base_row_equals_actual_fcf_when_provided(self):
         from modules.tools import build_stress_test_table
@@ -1916,8 +1916,8 @@ class TestStressTestAnchoredToActualFcf:
         from modules.tools import build_stress_test_table
         table = build_stress_test_table(self._data(), '$', actual_fcf=10.28e9)
         rows = {l.split('|')[1].strip(): l for l in table.split('\n') if l.strip().startswith('| ')}
-        base = float(rows['Base'].split('|')[4].strip().strip('$B'))
-        m30 = float(rows['-30%'].split('|')[4].strip().strip('$B'))
+        base = float(rows['Base'].split('|')[3].strip().strip('$B'))
+        m30 = float(rows['-30%'].split('|')[3].strip().strip('$B'))
         assert 0 < m30 < base
 
     def test_unanchored_column_is_labelled_as_a_pre_tax_proxy_not_fcf(self):
@@ -3670,7 +3670,7 @@ class TestStressTestUsesTotalOperatingExpense:
 
     def _adjusted(self, table, label):
         row = [l for l in table.split('\n') if l.strip().startswith(f'| {label}')][0]
-        return float(row.split('|')[4].strip().lstrip('zł$').rstrip('B'))
+        return float(row.split('|')[3].strip().lstrip('zł$').rstrip('B'))
 
     def test_base_adjusted_profit_lands_on_reported_operating_income(self):
         from modules.tools import build_stress_test_table
@@ -3713,6 +3713,46 @@ class TestStressTestUsesTotalOperatingExpense:
         stock.balance_sheet = pd.DataFrame({col: [1.0]}, index=["Goodwill"])
         stock.cashflow = pd.DataFrame({col: [1.0]}, index=["Depreciation And Amortization"])
         assert extract_yf_forensic(stock, {})['latest']['operating_expense'] == 5.853e9
+
+
+class TestStressTestPrintsNoSimpleModel:
+    """The 'Est. FCF (Simple)' column assumed a 50% base margin with SG&A as the
+    only fixed cost: on DNP.WA it printed 13.89B 'FCF' on 33.63B revenue against
+    a real FCF of 0.61B, and the council had to flag it as defective."""
+
+    def _dnp(self):
+        row = {'revenue': 33.634e9, 'cost_of_goods_sold': 25.723e9,
+               'sga_expense': 1.249e9, 'rd_expense': 0, 'sbc': 0,
+               'operating_expense': 5.853e9}
+        return {'sorted_dates': ['2025-12-31'], 'yearly': {'2025-12-31': row}, 'latest': row}
+
+    def test_table_has_no_simple_fcf_column(self):
+        from modules.tools import build_stress_test_table
+        table = build_stress_test_table(self._dnp(), 'zł')
+        assert 'Simple' not in table
+        assert 'zł13.89B' not in table
+
+    def test_each_row_holds_scenario_revenue_adjusted_value_and_margin(self):
+        from modules.tools import build_stress_test_table
+        table = build_stress_test_table(self._dnp(), 'zł', actual_fcf=0.61e9)
+        header = [l for l in table.split('\n') if '| Scenario' in l][0]
+        assert [c.strip() for c in header.strip().strip('|').split('|')] == [
+            'Scenario', 'Revenue', 'Est. FCF (Adjusted)', 'Adj. Margin']
+        base = [l for l in table.split('\n') if l.strip().startswith('| Base')][0]
+        assert [c.strip() for c in base.strip().strip('|').split('|')][2] == 'zł0.61B'
+
+    def test_no_table_when_there_are_no_cost_data(self):
+        from modules.tools import build_stress_test_table
+        row = {'revenue': 1e10}
+        assert build_stress_test_table(
+            {'sorted_dates': ['2025-12-31'], 'yearly': {'2025-12-31': row}, 'latest': row}, '$') == ""
+
+    def test_lender_branch_still_needs_no_cost_data(self):
+        from modules.tools import build_stress_test_table
+        row = {'revenue': 8.76e9, 'net_income': 2.32e9}
+        table = build_stress_test_table(
+            {'sorted_dates': ['2025-12-31'], 'yearly': {'2025-12-31': row}, 'latest': row}, '$', is_lender=True)
+        assert 'CREDIT CYCLE' in table
 
 
 class TestOpexBlockNamesItsSourceAndCurrency:

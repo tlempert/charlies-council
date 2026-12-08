@@ -1226,6 +1226,60 @@ class TestValidateMemo:
         assert "1,500" in r.stdout
 
 
+class TestMemoCurrency:
+    """DNP.WA, 2026-12-08: the brief told the writer to print the ledger price
+    as $36.63, the memo printed złoty as dollars, and validation passed. The
+    verdict's own price line ('Price PLN 36.63') names the currency, as it
+    does for update-company."""
+
+    PLN = {"price": 36.63, "central_value": 21.9, "ceiling": 20.5, "floor": 14.0,
+           "governing": "hurdle", "zones": {"hurdle": {"floor": 14.0, "ceiling": 20.5},
+                                            "band": {"floor": 16.0, "ceiling": 28.8}}}
+
+    def _verdict(self, tmp_path, price_line, ledger):
+        (tmp_path / "verdict.md").write_text(
+            f"Date 2026-12-08. {price_line} [SEARCH]. All figures in PLN.\n"
+            f"```json model_ledger\n{json.dumps(_ledger(**ledger))}\n```\n")
+        return str(tmp_path / "verdict.md")
+
+    def _pln_memo(self, sym):
+        def m(v):
+            return f"{sym}{v:.2f}" if sym == "$" else f"{sym} {v:.2f}"
+        memo = _memo(self.PLN).replace(
+            "## Valuation: the bet behind the price\n",
+            "## Valuation: the bet behind the price\n"
+            f"| Zone | Floor | Ceiling |\n| hurdle | {m(14.0)} | {m(20.5)} |\n| band | {m(16.0)} | {m(28.8)} |\n"
+            "The hurdle zone governs.\n")
+        for v in (21.9, 20.5, 14.0, 36.63):
+            memo = memo.replace(f"${v:.2f}", m(v))
+        return memo
+
+    def test_brief_for_a_pln_ledger_prints_pln_not_dollars(self, tmp_path):
+        out = _load("validate_memo").brief(self._verdict(tmp_path, "Price PLN 36.63", self.PLN))
+        assert "PLN 36.63" in out and "PLN 20.50" in out and "PLN 14.00–PLN 20.50" in out
+        assert not re.search(r"\$\d", out)
+
+    def test_brief_for_a_dollar_ledger_is_unchanged(self, tmp_path):
+        (tmp_path / "verdict.md").write_text(f"```json model_ledger\n{json.dumps(_ledger())}\n```\n")
+        out = _load("validate_memo").brief(str(tmp_path / "verdict.md"))
+        assert "- print the ledger price as $292.79 (prose may round to $293)" in out
+
+    def test_a_pln_memo_that_prints_ledger_amounts_in_dollars_fails(self, tmp_path):
+        verdict = self._verdict(tmp_path, "Price PLN 36.63", self.PLN)
+        (tmp_path / "memo.md").write_text(self._pln_memo("$"))
+        problems = _load("validate_memo").problems(str(tmp_path / "memo.md"), verdict)
+        assert any("$36.63" in p and "PLN 36.63" in p for p in problems), problems
+
+    def test_the_same_memo_in_pln_passes(self, tmp_path):
+        verdict = self._verdict(tmp_path, "Price PLN 36.63", self.PLN)
+        (tmp_path / "memo.md").write_text(self._pln_memo("PLN"))
+        assert _load("validate_memo").problems(str(tmp_path / "memo.md"), verdict) == []
+
+    def test_a_euro_brief_uses_the_symbol_unspaced(self, tmp_path):
+        out = _load("validate_memo").brief(self._verdict(tmp_path, "Price €843.80", {"price": 843.8}))
+        assert "€843.80" in out and not re.search(r"\$\d", out)
+
+
 # --- verify_verdict.py --------------------------------------------------------
 
 class TestVerifyVerdict:

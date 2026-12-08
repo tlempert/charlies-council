@@ -2602,7 +2602,9 @@ def _latest_fcf(stock, fx_rate=1.0):
 
 
 def build_stress_test_table(forensic_data, c_sym='$', is_lender=False, actual_fcf=None):
-    """Build revenue decline stress test with simple and adjusted FCF columns.
+    """Build revenue decline stress test from data-derived cost stickiness.
+
+    With no cost data the table cannot be built honestly, so it returns "".
 
     Lenders take a different branch: an opex-stickiness model applied to a bank
     produces margins EXPANDING into a bust (KSPI: 69.1% FCF margin at -30%
@@ -2645,16 +2647,6 @@ def build_stress_test_table(forensic_data, c_sym='$', is_lender=False, actual_fc
     if opex > rd + sga:
         sga = opex - rd
 
-    # Simple model (backward compat): SGA as fixed
-    if revenue > 0 and sga > 0:
-        simple_fixed_ratio = min(sga / revenue, 0.50)
-    else:
-        simple_fixed_ratio = 0.35
-    simple_fixed = revenue * simple_fixed_ratio
-    base_margin = 0.50
-    simple_base_fcf = revenue * base_margin
-
-    # Adjusted model: data-derived cost stickiness
     if is_lender:
         _ni = latest.get('net_income', 0)
         return (
@@ -2671,8 +2663,10 @@ def build_stress_test_table(forensic_data, c_sym='$', is_lender=False, actual_fc
             "    own — on KSPI the company figure was 7.0% against a system 3.7%.\n"
         )
 
-    stickiness, source_year = _derive_cost_stickiness(forensic_data)
     total_costs = cogs + rd + sga + sbc
+    if total_costs <= 0:
+        return ""
+    stickiness, source_year = _derive_cost_stickiness(forensic_data)
 
     scenarios = [("Base", 0), ("-10%", -0.10), ("-20%", -0.20), ("-30%", -0.30)]
 
@@ -2681,7 +2675,7 @@ def build_stress_test_table(forensic_data, c_sym='$', is_lender=False, actual_fc
         lines.append(f"    Cost stickiness derived from FY{source_year} revenue decline")
     else:
         lines.append(f"    Cost stickiness: industry defaults (no historical decline found)")
-    anchored = bool(actual_fcf and actual_fcf > 0 and total_costs > 0 and revenue > total_costs)
+    anchored = bool(actual_fcf and actual_fcf > 0 and revenue > total_costs)
     if anchored:
         lines.append(f"    Adjusted column anchored to actual FCF {c_sym}{actual_fcf/1e9:.2f}B: "
                      f"the stickiness model sets the shape of the decline, real FCF sets the level.")
@@ -2690,48 +2684,35 @@ def build_stress_test_table(forensic_data, c_sym='$', is_lender=False, actual_fc
         lines.append("    ⚠️ Adjusted column is a PRE-TAX, PRE-CAPEX operating-profit proxy "
                      "(revenue minus COGS, R&D, SG&A, SBC). NOT comparable to FCF.")
         adj_header = "Adj. Op. Profit (pre-tax)"
-    lines.append(f"    | Scenario | Revenue | Est. FCF (Simple) | {adj_header} | Adj. Margin |")
-    lines.append(f"    |----------|---------|-------------------|---------------------|-------------|")
+    lines.append(f"    | Scenario | Revenue | {adj_header} | Adj. Margin |")
+    lines.append(f"    |----------|---------|---------------------|-------------|")
     scale = (actual_fcf / (revenue - total_costs)) if anchored else 1.0
 
     for label, pct in scenarios:
         rev = revenue * (1 + pct)
-
-        # Simple model
-        var_costs = (revenue - simple_fixed) * (1 + pct) * 0.5
-        simple_fcf = rev - simple_fixed - var_costs
-
-        # Adjusted model
-        if total_costs > 0:
-            adj_cogs = cogs * (stickiness.get('cost_of_goods_sold', 0.10) + (1 - stickiness.get('cost_of_goods_sold', 0.10)) * (1 + pct))
-            adj_rd = rd * (stickiness.get('rd_expense', 0.70) + (1 - stickiness.get('rd_expense', 0.70)) * (1 + pct))
-            adj_sga = sga * (stickiness.get('sga_expense', 0.80) + (1 - stickiness.get('sga_expense', 0.80)) * (1 + pct))
-            adj_sbc = sbc * (stickiness.get('sbc', 0.90) + (1 - stickiness.get('sbc', 0.90)) * (1 + pct))
-            adj_total_costs = adj_cogs + adj_rd + adj_sga + adj_sbc
-            adj_fcf = (rev - adj_total_costs) * scale
-        else:
-            adj_fcf = simple_fcf
-
+        adj_cogs = cogs * (stickiness.get('cost_of_goods_sold', 0.10) + (1 - stickiness.get('cost_of_goods_sold', 0.10)) * (1 + pct))
+        adj_rd = rd * (stickiness.get('rd_expense', 0.70) + (1 - stickiness.get('rd_expense', 0.70)) * (1 + pct))
+        adj_sga = sga * (stickiness.get('sga_expense', 0.80) + (1 - stickiness.get('sga_expense', 0.80)) * (1 + pct))
+        adj_sbc = sbc * (stickiness.get('sbc', 0.90) + (1 - stickiness.get('sbc', 0.90)) * (1 + pct))
+        adj_fcf = (rev - adj_cogs - adj_rd - adj_sga - adj_sbc) * scale
         adj_margin = (adj_fcf / rev * 100) if rev > 0 else 0
 
         lines.append(
             f"    | {label:8s} | {c_sym}{rev/1e9:.2f}B "
-            f"| {c_sym}{simple_fcf/1e9:.2f}B "
             f"| {c_sym}{adj_fcf/1e9:.2f}B | {adj_margin:.1f}% |"
         )
 
     # FCF break-even (adjusted model)
-    if total_costs > 0:
-        for test_pct in range(-10, -100, -5):
-            test_rev = revenue * (1 + test_pct / 100)
-            t_cogs = cogs * (stickiness.get('cost_of_goods_sold', 0.10) + (1 - stickiness.get('cost_of_goods_sold', 0.10)) * (1 + test_pct / 100))
-            t_rd = rd * (stickiness.get('rd_expense', 0.70) + (1 - stickiness.get('rd_expense', 0.70)) * (1 + test_pct / 100))
-            t_sga = sga * (stickiness.get('sga_expense', 0.80) + (1 - stickiness.get('sga_expense', 0.80)) * (1 + test_pct / 100))
-            t_sbc = sbc * (stickiness.get('sbc', 0.90) + (1 - stickiness.get('sbc', 0.90)) * (1 + test_pct / 100))
-            if test_rev - t_cogs - t_rd - t_sga - t_sbc <= 0:
-                what = "Adjusted FCF" if anchored else "Adjusted operating profit"
-                lines.append(f"    ⚠️ {what} turns negative at approximately {test_pct}% revenue decline")
-                break
+    for test_pct in range(-10, -100, -5):
+        test_rev = revenue * (1 + test_pct / 100)
+        t_cogs = cogs * (stickiness.get('cost_of_goods_sold', 0.10) + (1 - stickiness.get('cost_of_goods_sold', 0.10)) * (1 + test_pct / 100))
+        t_rd = rd * (stickiness.get('rd_expense', 0.70) + (1 - stickiness.get('rd_expense', 0.70)) * (1 + test_pct / 100))
+        t_sga = sga * (stickiness.get('sga_expense', 0.80) + (1 - stickiness.get('sga_expense', 0.80)) * (1 + test_pct / 100))
+        t_sbc = sbc * (stickiness.get('sbc', 0.90) + (1 - stickiness.get('sbc', 0.90)) * (1 + test_pct / 100))
+        if test_rev - t_cogs - t_rd - t_sga - t_sbc <= 0:
+            what = "Adjusted FCF" if anchored else "Adjusted operating profit"
+            lines.append(f"    ⚠️ {what} turns negative at approximately {test_pct}% revenue decline")
+            break
 
     return "\n".join(lines)
 

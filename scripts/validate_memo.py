@@ -12,8 +12,12 @@ problem and exits 1 on any; exits 0 on a clean memo. `--brief` prints the
 checklist a writer is graded on, by value, to go last in the writer's prompt.
 """
 import json
+import os
 import re
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from build_corpus_index import CUR, _fmt_money, parse_verdict  # noqa: E402
 
 MIN_CHARS = 5000          # ~900 words; the skill aims for 1,200–1,350
 MAX_WORDS = 1500          # of reading: citation tags and the source list are not counted
@@ -38,6 +42,46 @@ def ledger_from(verdict_text):
         return json.loads(m.group(1)) if m else None
     except json.JSONDecodeError:
         return None
+
+
+def currency_of(verdict_path, L):
+    """The ledger's currency, else the verdict's own price/zone symbol (non-$
+    first), else $ — how update-company reads it: most ledgers carry none."""
+    if L.get("currency"):
+        return L["currency"]
+    v = parse_verdict(verdict_path)
+    syms = re.findall(CUR, f"{v['buy_zone']} {v['price']}")
+    return next((c for c in syms if c != "$"), "$")
+
+
+def _ledger_amounts(L):
+    """(name, value) for every ledger price point the memo must print."""
+    out = [(k, float(L[k])) for k in ("price", "central_value", "ceiling", "floor")
+           if isinstance(L.get(k), (int, float))]
+    for name, zone in _zones(L)[1].items():
+        out += [(f"{name} zone {k}", float(zone[k])) for k in ("floor", "ceiling")
+                if isinstance(zone.get(k), (int, float))]
+    return out
+
+
+def _in_dollars(value, text):
+    """$36.63 or $37 as a per-share amount — not '$37 million' of USD debt."""
+    for s in {f"{value:,.2f}", f"{value:.2f}", f"{value:,.0f}", f"{value:.0f}"}:
+        if re.search(r"\$\s?" + re.escape(s) + r"(?![\d]|[.,]\d)(?!\s?(?:[mbk]n?|million|billion)\b)", text, re.I):
+            return True
+    return False
+
+
+def _currency_problems(L, memo, sym):
+    """DNP.WA, 2026-12-08: złoty printed as $36.63 passed every other check."""
+    if sym == "$":
+        return []
+    wrong = {}
+    for name, v in _ledger_amounts(L):
+        if _in_dollars(v, memo):
+            wrong.setdefault(v, name)       # a zone bound repeats the ceiling: say it once
+    return [f"ledger {name} {v:g} is printed as ${v:.2f} but the company reports in {sym} — "
+            f"write {_fmt_money(sym, f'{v:.2f}')}" for v, name in wrong.items()]
 
 
 def _appears(value, text):
@@ -113,6 +157,7 @@ def problems(memo_path, verdict_path):
         if isinstance(v, (int, float)) and not _appears(float(v), memo):
             out.append(f"ledger {key} {v} appears nowhere in the memo")
     out += _zone_problems(L, memo)
+    out += _currency_problems(L, memo, currency_of(verdict_path, L))
     verdict, pos = str(L.get("verdict", "")).upper(), L.get("position_pct")
     m = re.search(r"### Final investment view\s*\n(.*?)(?=^## |\Z)", memo, re.S | re.M)
     view = m.group(1) if m else ""
@@ -126,14 +171,20 @@ def problems(memo_path, verdict_path):
 def brief(verdict_path):
     """What the validator will look for, stated as values rather than rules."""
     L = ledger_from(open(verdict_path, encoding="utf-8").read()) or {}
+    sym = currency_of(verdict_path, L)
+
+    def money(v, places=2):
+        return _fmt_money(sym, f"{float(v):.{places}f}")
     lines = ["=== CHECKLIST: the validator rejects a memo that misses any line ==="]
     for key in ("price", "central_value", "ceiling", "floor"):
         v = L.get(key)
         if isinstance(v, (int, float)):
-            lines.append(f"- print the ledger {key.replace('_', ' ')} as ${float(v):.2f} (prose may round to ${float(v):.0f})")
+            lines.append(f"- print the ledger {key.replace('_', ' ')} as {money(v)} (prose may round to {money(v, 0)})")
+    if sym != "$":
+        lines.append(f"- every amount is in {sym}: never print a ledger figure with $")
     governing, zones = _zones(L)
     if governing:
-        cells = "; ".join(f"{name} ${float(z['floor']):.2f}–${float(z['ceiling']):.2f}" for name, z in zones.items()
+        cells = "; ".join(f"{name} {money(z['floor'])}–{money(z['ceiling'])}" for name, z in zones.items()
                           if isinstance(z.get("floor"), (int, float)) and isinstance(z.get("ceiling"), (int, float)))
         lines.append(f"- in ## Valuation, a Zone | Floor | Ceiling table with both zones ({cells}); "
                      f"say the {governing} zone governs, and why")

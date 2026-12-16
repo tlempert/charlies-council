@@ -223,3 +223,41 @@ class TestSetAsideHeadingBoundary:
                 "- E002 — this is not a set-aside line, it's under a different heading\n")
         out = led._set_aside(text)
         assert list(out) == ["E001"]
+
+
+# --- number-only coverage: a matching number is not a matching fact -----------
+# coverage() counts a fact as used when any of its numbers appears anywhere in
+# the target, whatever metric that number belongs to there. A material fact can
+# then be lost between dossier and memo and still read as "used" (the silent
+# loss this ledger exists to catch). Reproduced on the published MU verdict
+# (2026-12-09), where "operating margin went from −37.0%" covers a 37% customer
+# concentration fact the verdict never states.
+
+class TestCoverageNeedsTheSameFact:
+    DOSSIER = "## CUSTOMERS\n- Our largest customer accounted for 37% of revenue in FY2026 [SEC 10-K Item 1A].\n"
+
+    def _fact(self):
+        f = led.facts(self.DOSSIER)
+        assert len(f) == 1
+        f[0]["material"] = True
+        return f
+
+    def test_control_the_fact_stated_in_the_target_is_used(self):
+        cov = led.coverage(self._fact(), ["The largest customer was 37% of revenue, a concentration risk."])
+        assert cov["used"] == ["E001"]
+
+    def test_a_37_percent_gross_margin_does_not_cover_a_37_percent_customer_concentration(self):
+        cov = led.coverage(self._fact(), ["Gross margin fell to 37% at the trough, so the moat is weaker than it looks."])
+        assert [f["id"] for f in cov["missing"]] == ["E001"]
+
+    def test_a_negative_37_percent_operating_margin_does_not_cover_a_37_percent_fact(self):
+        cov = led.coverage(self._fact(), ["The operating margin went from −37.0% in FY2023 to +74.6% in FY2026."])
+        assert [f["id"] for f in cov["missing"]] == ["E001"]
+
+    def test_numbers_inside_the_source_tag_are_not_facts(self):
+        # "[SEC 10-K Item 1A]" names the source; its 10 and 1 are not figures.
+        assert self._fact()[0]["numbers"] == [37.0]
+
+    def test_a_target_that_only_mentions_the_10_k_does_not_cover_the_fact(self):
+        cov = led.coverage(self._fact(), ["Decision: WAIT. The stock trades at 10x peak earnings; see the 10-K."])
+        assert [f["id"] for f in cov["missing"]] == ["E001"]
